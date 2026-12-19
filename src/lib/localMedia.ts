@@ -1,4 +1,4 @@
-import type { Playlist, Track } from '../types';
+﻿import type { Playlist, Track } from '../types';
 import { isNativeApp } from './native/platform';
 
 const STORAGE_KEY = 'sc9000:local_library';
@@ -130,7 +130,7 @@ export async function parseBrowserAudioFiles(files: FileList | File[]): Promise<
     const file = files[i];
     const name = file.name;
     const baseName = name.replace(/\.[^/.]+$/, '');
-    const parts = baseName.split(/\s*[-–—]\s*/);
+    const parts = baseName.split(/\s*[-â€“â€”]\s*/);
 
     let artist = 'Local Artist';
     let title = baseName;
@@ -179,10 +179,12 @@ export async function parseBrowserAudioFiles(files: FileList | File[]): Promise<
  * whole-file base64 string for a 100 MB FLAC would spike memory on a phone.
  */
 async function persistNativeAudio(file: File, id: string): Promise<string> {
+  const capCore = '@capacitor/core';
+  const capFs = '@capacitor/filesystem';
   const [{ Capacitor }, { Directory, Filesystem }] = await Promise.all([
-    import('@capacitor/core'),
-    import('@capacitor/filesystem'),
-  ]);
+    import(/* @vite-ignore */ capCore),
+    import(/* @vite-ignore */ capFs),
+  ]) as any[];
 
   const extMatch = /\.([a-z0-9]{1,8})$/i.exec(file.name);
   const ext = extMatch ? `.${extMatch[1].toLowerCase()}` : '';
@@ -231,3 +233,4 @@ function blobToBase64(blob: Blob): Promise<string> {
     reader.readAsDataURL(blob);
   });
 }
+

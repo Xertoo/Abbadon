@@ -29,6 +29,7 @@ import { Artwork } from './Artwork';
 import type { Playlist, Track, User } from '../types';
 import { sc, mapTrack, mapUser, type ScUser } from '../lib/soundcloud';
 import { getAudibleStartTime } from '../lib/audioBeatDetector';
+import { useCanAnimate } from '../lib/renderActivity';
 
 // Progression intervals in seconds (ensuring audible snippets)
 export const HEARDLE_STAGES = [0.5, 1.0, 2.0, 4.0, 7.0, 12.0];
@@ -82,6 +83,7 @@ function SnippetProgress({
 }) {
   const fills = useRef<Array<HTMLDivElement | null>>([]);
   const frame = useRef<number | null>(null);
+  const canAnimate = useCanAnimate();
 
   useEffect(() => {
     if (!isPlaying) {
@@ -112,14 +114,22 @@ function SnippetProgress({
           el.style.width = `${Math.min(100, Math.max(0, ((elapsed - start) / span) * 100))}%`;
         }
       }
-      frame.current = requestAnimationFrame(tick);
+      // Only a cosmetic progress bar: no frames while the window is blurred
+      // or software-rendered. The gameplay timer keeps running independently.
+      if (canAnimate) frame.current = requestAnimationFrame(tick);
     };
 
-    frame.current = requestAnimationFrame(tick);
+    if (canAnimate) {
+      frame.current = requestAnimationFrame(tick);
+    } else {
+      // One snapshot on entry, refreshed when the effect re-runs on focus.
+      tick();
+    }
     return () => {
       if (frame.current) cancelAnimationFrame(frame.current);
+      frame.current = null;
     };
-  }, [isPlaying, stages, snippetStartOffset, audioRef]);
+  }, [isPlaying, stages, snippetStartOffset, audioRef, canAnimate]);
 
   return (
     <div className="relative h-3 w-full bg-white/10 rounded-full overflow-hidden flex gap-0.5 p-0.5">

@@ -10,6 +10,7 @@ import {
   type EqBand,
 } from '../hooks/useAudioEngine';
 import { useAccent } from '../lib/themes';
+import { useCanAnimate } from '../lib/renderActivity';
 import clsx from 'clsx';
 
 interface Props {
@@ -34,6 +35,8 @@ interface Props {
   sensitivity?: number;
   /** Falloff smoothing (0.1..0.95). */
   smoothing?: number;
+  /** Keeps one still frame instead of scheduling animation frames. */
+  lowResourceMode?: boolean;
 }
 
 export type VisualizerMode = 'bars' | 'wave' | 'mirror' | 'off';
@@ -108,6 +111,7 @@ export function Spectrum({
   threshold = 0.05,
   sensitivity = 1.0,
   smoothing = 0.8,
+  lowResourceMode = false,
 }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
   const smoothRef = useRef<number[]>([]);
@@ -116,6 +120,8 @@ export function Spectrum({
   const accent = useAccent();
   const color = colorProp ?? accent.accent;
   const color2 = color2Prop ?? accent.accent2;
+  /** Unfocused/occluded windows, software rendering and low-resource mode all stop the rAF loop. */
+  const canAnimate = useCanAnimate() && !lowResourceMode;
 
   useEffect(() => {
     if (mode === 'off') return;
@@ -184,7 +190,7 @@ export function Spectrum({
     let isVisible = !document.hidden;
     let lastDraw = 0;
     const loop = (now: number) => {
-      if (!isVisible || document.hidden) {
+      if (!canAnimate || !isVisible || document.hidden) {
         raf = 0;
         return;
       }
@@ -196,8 +202,9 @@ export function Spectrum({
         return;
       }
 
-      const isFocused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
-      const targetInterval = isFocused ? 28 : 50; // ~35 FPS focused, ~20 FPS blurred
+      // The loop is already gated on focus/occlusion, so no blurred fallback
+      // cadence is needed: requestAnimationFrame must not tick in the background.
+      const targetInterval = 28; // ~35 FPS while visible
 
       if (now - lastDraw < targetInterval) {
         raf = requestAnimationFrame(loop);
@@ -211,7 +218,7 @@ export function Spectrum({
 
     const onVisibilityChange = () => {
       isVisible = !document.hidden;
-      if (isVisible && !raf && (active || demo)) {
+      if (canAnimate && isVisible && !raf && (active || demo)) {
         lastDraw = performance.now();
         raf = requestAnimationFrame(loop);
       }
@@ -220,13 +227,14 @@ export function Spectrum({
 
     const unbindDesktop = window.desktop?.onVisibilityChange?.((vis) => {
       isVisible = vis && !document.hidden;
-      if (isVisible && !raf && (active || demo)) {
+      if (canAnimate && isVisible && !raf && (active || demo)) {
         lastDraw = performance.now();
         raf = requestAnimationFrame(loop);
       }
     });
 
-    if (!active && !demo) {
+    if (!canAnimate || (!active && !demo)) {
+      // One static frame; no scheduled work while hidden, blurred or software.
       draw();
     } else {
       raf = requestAnimationFrame(loop);
@@ -239,7 +247,7 @@ export function Spectrum({
       document.removeEventListener('visibilitychange', onVisibilityChange);
       unbindDesktop?.();
     };
-  }, [getFreq, active, bars, color, color2, mode, demo, threshold, sensitivity, smoothing]);
+  }, [getFreq, active, bars, color, color2, mode, demo, threshold, sensitivity, smoothing, canAnimate, lowResourceMode]);
 
   if (mode === 'off') return null;
   return <canvas ref={ref} className={className} aria-hidden />;
@@ -464,17 +472,20 @@ export function AudioBloom({
   active,
   className,
   color,
+  lowResourceMode = false,
   children,
 }: {
   getFreq: (() => Uint8Array | null) | null;
   active: boolean;
   className?: string;
   color?: { hue: number; sat?: number; light?: number };
+  lowResourceMode?: boolean;
   children?: React.ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const smooth = useRef(0);
   const last = useRef({ energy: -1, hue: -1 });
+  const canAnimate = useCanAnimate() && !lowResourceMode;
 
   useEffect(() => {
     const el = ref.current;
@@ -495,7 +506,7 @@ export function AudioBloom({
     let isVisible = !document.hidden;
     let lastBloom = 0;
     const tick = (now: number) => {
-      if (!isVisible || document.hidden) {
+      if (!canAnimate || !isVisible || document.hidden) {
         raf = 0;
         return;
       }
@@ -507,8 +518,8 @@ export function AudioBloom({
         return;
       }
 
-      const isFocused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
-      const targetInterval = isFocused ? 33 : 66; // 30 FPS focused, 15 FPS blurred
+      // Focus/occlusion is handled by useCanAnimate(); no background cadence.
+      const targetInterval = 33; // 30 FPS while visible
 
       if (now - lastBloom < targetInterval) {
         raf = requestAnimationFrame(tick);
@@ -555,7 +566,7 @@ export function AudioBloom({
 
     const onVisibilityChange = () => {
       isVisible = !document.hidden;
-      if (isVisible && !raf && active) {
+      if (canAnimate && isVisible && !raf && active) {
         lastBloom = performance.now();
         raf = requestAnimationFrame(tick);
       }
@@ -564,13 +575,13 @@ export function AudioBloom({
 
     const unbindDesktop = window.desktop?.onVisibilityChange?.((vis) => {
       isVisible = vis && !document.hidden;
-      if (isVisible && !raf && active) {
+      if (canAnimate && isVisible && !raf && active) {
         lastBloom = performance.now();
         raf = requestAnimationFrame(tick);
       }
     });
 
-    if (!active) {
+    if (!active || !canAnimate) {
       el.style.setProperty('--bloom-energy', '0.12');
       el.style.setProperty('--bloom-hue', String(baseHue));
     } else {
@@ -582,7 +593,7 @@ export function AudioBloom({
       document.removeEventListener('visibilitychange', onVisibilityChange);
       unbindDesktop?.();
     };
-  }, [getFreq, active, color?.hue]);
+  }, [getFreq, active, color?.hue, canAnimate, lowResourceMode]);
 
   return (
     <div ref={ref} className={className}>

@@ -559,13 +559,117 @@ export function useAudioEngine(): PlayerApi {
 
   const loudnessRef = useRef(false);
   const spatialRef = useRef(false);
-  const spatialInputRef = useRef<GainNode | null>(null);
-  const spatialDryGainRef = useRef<GainNode | null>(null);
-  const spatialWetGainRef = useRef<GainNode | null>(null);
+  // The widener is built only when the user enables it. With the feature off,
+  // the EQ chain connects straight to the compressor, so no idle filters or
+  // delay lines are evaluated for every audio sample.
+  const spatialChainRef = useRef<GainNode | null>(null);
+  const tailRef = useRef<AudioNode | null>(null);
+  const preCompRef = useRef<GainNode | null>(null);
   const directGainRef = useRef<GainNode | null>(null);
   const compGainRef = useRef<GainNode | null>(null);
   const autoTrimSilenceRef = useRef(true);
   const silenceStreakRef = useRef(0);
+
+  /**
+   * Stereo "3D" enhancer: wider image + subtle side decorrelation.
+   * Centred material stays centred, while the stereo difference is widened and
+   * given a short delayed ambience so the effect is clearly audible.
+   */
+  const ensureSpatialChain = useCallback((ctx: AudioContext, preComp: GainNode): GainNode => {
+    if (spatialChainRef.current) return spatialChainRef.current;
+
+    const input = ctx.createGain();
+    input.gain.value = 1;
+
+    // Tone shaping so the mode is clearly audible, not just phase math.
+    const body = ctx.createBiquadFilter();
+    body.type = 'lowshelf';
+    body.frequency.value = 120;
+    body.gain.value = 1.8;
+
+    const presence = ctx.createBiquadFilter();
+    presence.type = 'peaking';
+    presence.frequency.value = 2400;
+    presence.Q.value = 0.7;
+    presence.gain.value = 1.2;
+
+    const air = ctx.createBiquadFilter();
+    air.type = 'highshelf';
+    air.frequency.value = 8200;
+    air.gain.value = 3.2;
+
+    const splitter = ctx.createChannelSplitter(2);
+    const merger = ctx.createChannelMerger(2);
+
+    // Wider stereo image. Values > 1 push side content outward.
+    const width = 1.9;
+    const direct = (1 + width) / 2;
+    const cross = (1 - width) / 2;
+
+    const mk = (value: number) => {
+      const node = ctx.createGain();
+      node.gain.value = value;
+      return node;
+    };
+
+    const leftToLeft = mk(direct);
+    const rightToLeft = mk(cross);
+    const leftToRight = mk(cross);
+    const rightToRight = mk(direct);
+
+    // Small decorrelated side signal for a real sense of space.
+    const sideFromLeft = mk(0.5);
+    const sideFromRight = mk(-0.5);
+    const sideSum = ctx.createGain();
+    sideSum.gain.value = 1;
+    const sideDelay = ctx.createDelay(0.05);
+    sideDelay.delayTime.value = 0.012; // 12ms spaciousness
+    const sideAmbience = mk(0.22);
+    const sideToLeft = mk(1);
+    const sideToRight = mk(-1);
+
+    const dryOutL = ctx.createGain();
+    dryOutL.gain.value = 1;
+    const dryOutR = ctx.createGain();
+    dryOutR.gain.value = 1;
+    const output = ctx.createGain();
+    output.gain.value = 0.9; // makeup to avoid clipping from boosts
+
+    input.connect(body);
+    body.connect(presence);
+    presence.connect(air);
+    air.connect(splitter);
+
+    // Main widened matrix.
+    splitter.connect(leftToLeft, 0);
+    leftToLeft.connect(dryOutL);
+    splitter.connect(rightToLeft, 1);
+    rightToLeft.connect(dryOutL);
+    splitter.connect(leftToRight, 0);
+    leftToRight.connect(dryOutR);
+    splitter.connect(rightToRight, 1);
+    rightToRight.connect(dryOutR);
+
+    // Delayed side ambience (difference signal).
+    splitter.connect(sideFromLeft, 0);
+    splitter.connect(sideFromRight, 1);
+    sideFromLeft.connect(sideSum);
+    sideFromRight.connect(sideSum);
+    sideSum.connect(sideDelay);
+    sideDelay.connect(sideAmbience);
+    sideAmbience.connect(sideToLeft);
+    sideAmbience.connect(sideToRight);
+    sideToLeft.connect(dryOutL);
+    sideToRight.connect(dryOutR);
+
+    dryOutL.connect(merger, 0, 0);
+    dryOutR.connect(merger, 0, 1);
+    merger.connect(output);
+    output.connect(preComp);
+
+    spatialChainRef.current = input;
+    return input;
+  }, []);
 
   const ensureGraph = useCallback(() => {
     const slots = slotsRef.current;
@@ -589,65 +693,18 @@ export function useAudioEngine(): PlayerApi {
       s.fade = fade;
     }
 
-    // EQ sits between the bus and the master gain, so a boosted band
-    // cannot push the output into clipping on its own.
+    // EQ sits between the bus and the compressor, so a boosted band cannot
+    // push the output into clipping on its own.
     const tail = buildEqChain(ctx, bus);
-
-    // --- Spatial 3D Audio Network ---
-    const spatialInput = ctx.createGain();
-    spatialInputRef.current = spatialInput;
-
-    const spatialDry = ctx.createGain();
-    spatialDry.gain.value = spatialRef.current ? 0 : 1;
-    spatialDryGainRef.current = spatialDry;
-
-    const spatialWet = ctx.createGain();
-    spatialWet.gain.value = spatialRef.current ? 1 : 0;
-    spatialWetGainRef.current = spatialWet;
-
-    const presence = ctx.createBiquadFilter();
-    presence.type = 'highshelf';
-    presence.frequency.value = 9000;
-    presence.gain.value = 2.5;
-
-    const depth = ctx.createBiquadFilter();
-    depth.type = 'lowshelf';
-    depth.frequency.value = 85;
-    depth.gain.value = 2.0;
-
-    const splitter = ctx.createChannelSplitter(2);
-    const merger = ctx.createChannelMerger(2);
-    const delayL = ctx.createDelay(0.05);
-    delayL.delayTime.value = 0.013;
-    const delayR = ctx.createDelay(0.05);
-    delayR.delayTime.value = 0.013;
-    const crossGainL = ctx.createGain();
-    crossGainL.gain.value = -0.32;
-    const crossGainR = ctx.createGain();
-    crossGainR.gain.value = -0.32;
-
-    tail.connect(spatialInput);
-    spatialInput.connect(spatialDry);
-    spatialInput.connect(presence);
-    presence.connect(depth);
-    depth.connect(splitter);
-
-    // Direct L -> L, Direct R -> R
-    splitter.connect(merger, 0, 0);
-    splitter.connect(merger, 1, 1);
-    // Cross delay L -> R, R -> L
-    splitter.connect(delayL, 0);
-    delayL.connect(crossGainL);
-    crossGainL.connect(merger, 0, 1);
-    splitter.connect(delayR, 1);
-    delayR.connect(crossGainR);
-    crossGainR.connect(merger, 0, 0);
-
-    merger.connect(spatialWet);
+    tailRef.current = tail;
 
     const preComp = ctx.createGain();
-    spatialDry.connect(preComp);
-    spatialWet.connect(preComp);
+    preCompRef.current = preComp;
+    if (spatialRef.current) {
+      tail.connect(ensureSpatialChain(ctx, preComp));
+    } else {
+      tail.connect(preComp);
+    }
 
     // --- Loudness Equalizer (Dynamics Compressor) Network ---
     const directComp = ctx.createGain();
@@ -682,7 +739,7 @@ export function useAudioEngine(): PlayerApi {
     analyserRef.current = analyser;
     busRef.current = bus;
     masterRef.current = master;
-  }, [buildEqChain]);
+  }, [buildEqChain, ensureSpatialChain]);
 
   useEffect(() => {
     const slots = slotsRef.current;
@@ -819,6 +876,11 @@ export function useAudioEngine(): PlayerApi {
       });
       void ctxRef.current?.close();
       ctxRef.current = null;
+      spatialChainRef.current = null;
+      tailRef.current = null;
+      preCompRef.current = null;
+      directGainRef.current = null;
+      compGainRef.current = null;
     };
   }, [clearFadeTimers]);
 
@@ -1072,26 +1134,23 @@ export function useAudioEngine(): PlayerApi {
 
     const ctx = ctxRef.current;
     const bus = busRef.current;
-    const master = masterRef.current;
-    if (ctx && bus && master) {
+    const preComp = preCompRef.current;
+    if (ctx && bus && preComp) {
       // The bus keeps feeding the head of the chain; only the filters
-      // between it and the master gain have to be replaced.
+      // between it and the compressor have to be replaced.
       try {
         bus.disconnect();
       } catch {
         /* not connected yet */
       }
       const tail = buildEqChain(ctx, bus);
-      if (spatialInputRef.current) {
-        tail.connect(spatialInputRef.current);
-      } else {
-        tail.connect(master);
-      }
+      tailRef.current = tail;
+      tail.connect(spatialRef.current ? ensureSpatialChain(ctx, preComp) : preComp);
     }
 
     if (masterRef.current) masterRef.current.gain.value = masterGainFor(volumeRef.current);
     return gains;
-  }, [buildEqChain]);
+  }, [buildEqChain, ensureSpatialChain]);
 
   const setLoudnessEqualizer = useCallback((on: boolean) => {
     loudnessRef.current = on;
@@ -1107,17 +1166,20 @@ export function useAudioEngine(): PlayerApi {
   }, []);
 
   const setSpatialAudio = useCallback((on: boolean) => {
+    if (spatialRef.current === on) return;
     spatialRef.current = on;
     const ctx = ctxRef.current;
-    if (!ctx || !spatialDryGainRef.current || !spatialWetGainRef.current) return;
-    const now = ctx.currentTime;
-    spatialDryGainRef.current.gain.cancelScheduledValues(now);
-    spatialWetGainRef.current.gain.cancelScheduledValues(now);
-    spatialDryGainRef.current.gain.setValueAtTime(spatialDryGainRef.current.gain.value, now);
-    spatialWetGainRef.current.gain.setValueAtTime(spatialWetGainRef.current.gain.value, now);
-    spatialDryGainRef.current.gain.linearRampToValueAtTime(on ? 0 : 1, now + 0.05);
-    spatialWetGainRef.current.gain.linearRampToValueAtTime(on ? 1 : 0, now + 0.05);
-  }, []);
+    const tail = tailRef.current;
+    const preComp = preCompRef.current;
+    if (!ctx || !tail || !preComp) return;
+    try {
+      tail.disconnect();
+    } catch {
+      /* not connected yet */
+    }
+    // Only the active branch is connected: the widener costs nothing while off.
+    tail.connect(on ? ensureSpatialChain(ctx, preComp) : preComp);
+  }, [ensureSpatialChain]);
 
   const freqBufferRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
 

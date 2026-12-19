@@ -212,7 +212,7 @@ export function LyricsPanel({
                       : 'text-sc-muted hover:text-sc-fg hover:bg-sc-fill/5'
                   )
             )}
-            title="Kliknij, aby przejść do tej linii utworu"
+            title="Click to jump to this line of the song"
           >
             {line.text || <span className="opacity-40">♪ ♪ ♪</span>}
           </li>
@@ -371,7 +371,7 @@ export function LyricsPanel({
           <div className="mb-2.5 flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-sc-dim shrink-0 pb-2 border-b border-white/5">
             <div className="flex items-center gap-2">
               <Music4 className="w-3.5 h-3.5 text-sc-orange" />
-              <span>Tekst utworu</span>
+              <span>Lyrics</span>
               {state.lyrics.synced ? (
                 <span className="text-sc-orange normal-case tracking-normal font-semibold px-2 py-0.5 rounded-full bg-sc-orange/15 text-[10px]">
                   synced (LRC)

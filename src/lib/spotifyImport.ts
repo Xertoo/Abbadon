@@ -239,10 +239,10 @@ async function fetchHtml(url: string): Promise<string> {
     if (!res.ok) {
       if (res.status === 404) {
         throw new Error(
-          'Nie można odczytać tej playlisty (404). Upewnij się, że playlista jest publiczna. (Jeśli to playlista algorytmiczna Spotify np. Odkryj w tym tygodniu, Top 50, Daylist – skopiuj jej utwory do własnej playlisty w Spotify i wklej jej link).'
+          'Could not read this playlist (404). Make sure it is public. (If it is an algorithmic Spotify playlist such as Discover Weekly, Top 50 or Daylist, copy its tracks into your own playlist in Spotify and paste that link instead).'
         );
       }
-      throw new Error(`Błąd pobierania strony Spotify (kod: ${res.status || res.error})`);
+      throw new Error(`Failed to fetch Spotify page (code: ${res.status || res.error})`);
     }
     return res.text;
   }
@@ -251,10 +251,10 @@ async function fetchHtml(url: string): Promise<string> {
   if (!res.ok) {
     if (res.status === 404) {
       throw new Error(
-        'Nie można odczytać tej playlisty (404). Upewnij się, że playlista jest publiczna. (Jeśli to playlista algorytmiczna Spotify np. Odkryj w tym tygodniu, Top 50, Daylist – skopiuj jej utwory do własnej playlisty w Spotify i wklej jej link).'
+        'Could not read this playlist (404). Make sure it is public. (If it is an algorithmic Spotify playlist such as Discover Weekly, Top 50 or Daylist, copy its tracks into your own playlist in Spotify and paste that link instead).'
       );
     }
-    throw new Error(`Błąd pobierania strony Spotify (kod: ${res.status})`);
+    throw new Error(`Failed to fetch Spotify page (code: ${res.status})`);
   }
   return res.text();
 }

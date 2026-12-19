@@ -250,13 +250,13 @@ export function ListenTogetherView({
                   className="px-4 py-2 rounded-xl bg-sc-orange hover:bg-sc-orange/90 text-white font-bold text-xs flex items-center gap-1.5 transition-all active:scale-95 shadow-md shadow-sc-orange/25 cursor-pointer"
                 >
                   <Headphones className="w-3.5 h-3.5" />
-                  Akceptuj
+                  Accept
                 </button>
                 <button
                   onClick={() => onDeclineSessionRequest?.(req.id)}
                   className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sc-muted hover:text-sc-fg font-semibold text-xs transition-colors cursor-pointer"
                 >
-                  Odrzuć
+                  Decline
                 </button>
               </div>
             </div>
@@ -280,7 +280,7 @@ export function ListenTogetherView({
                   <div className="flex items-center gap-2">
                     <span className="text-sm font-bold text-sc-fg">{inv.senderName}</span>
                     <span className="text-xs text-cyan-400 font-semibold">
-                      zaprasza do pokoju Jam!
+                      invited you to a Jam room!
                     </span>
                   </div>
                   {inv.track && (
@@ -289,7 +289,7 @@ export function ListenTogetherView({
                     </p>
                   )}
                   {inv.roomName && (
-                    <p className="text-xs text-sc-dim">Pokój: {inv.roomName}</p>
+                    <p className="text-xs text-sc-dim">Room: {inv.roomName}</p>
                   )}
                 </div>
               </div>
@@ -299,13 +299,13 @@ export function ListenTogetherView({
                   onClick={() => onAcceptInvite(inv)}
                   className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white font-bold text-xs flex items-center gap-1.5 transition-all active:scale-95 shadow-md shadow-cyan-500/25 cursor-pointer"
                 >
-                  Dołącz
+                  Join
                 </button>
                 <button
                   onClick={() => onDismissInvite(inv.id)}
                   className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sc-muted hover:text-sc-fg font-semibold text-xs transition-colors cursor-pointer"
                 >
-                  Odrzuć
+                  Decline
                 </button>
               </div>
             </div>
@@ -325,16 +325,16 @@ export function ListenTogetherView({
               <div className="flex items-center gap-2">
                 <span className="text-xs font-bold uppercase tracking-wider text-sc-orange">
                   {syncSession.mode === 'co-listening'
-                    ? 'Wspólne Słuchanie'
+                    ? 'Listening Together'
                     : syncSession.mode === 'following'
                     ? 'Listen Together Active'
                     : 'Listening Room'}
                 </span>
-                <span className="text-xs text-sc-dim">• Aktywne (Wspólna kontrola)</span>
+                <span className="text-xs text-sc-dim">• Active (Shared control)</span>
               </div>
               <p className="text-sm font-semibold text-sc-fg">
                 {syncSession.mode === 'co-listening'
-                  ? `Słuchacie razem z: ${syncSession.partnerName || syncSession.partnerCode}`
+                  ? `Listening with: ${syncSession.partnerName || syncSession.partnerCode}`
                   : syncSession.mode === 'following'
                   ? `Following: ${syncSession.targetName || syncSession.targetCode}`
                   : `In room: ${syncSession.roomName || syncSession.roomId} (${syncSession.participants?.length || 1} members)`}
@@ -347,7 +347,7 @@ export function ListenTogetherView({
             className="px-3.5 py-1.5 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-300 font-semibold text-xs flex items-center gap-1.5 border border-red-500/30 transition-all cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
-            Rozłącz
+            Disconnect
           </button>
         </div>
       )}
@@ -425,7 +425,7 @@ export function ListenTogetherView({
             )}
           >
             <ListMusic className="w-4 h-4" />
-            <span>Wspólne playlisty</span>
+            <span>Shared playlists</span>
             {collabPlaylists.length > 0 && (
               <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-[10px]">
                 {collabPlaylists.length}
@@ -792,7 +792,7 @@ export function ListenTogetherView({
                           className="flex-1 py-2 rounded-xl bg-sc-orange text-sc-on-accent font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-md"
                         >
                           <Headphones className="w-3.5 h-3.5 animate-pulse" />
-                          Rozłącz wspólne słuchanie
+                          Stop listening together
                         </button>
                       ) : isPending ? (
                         <button

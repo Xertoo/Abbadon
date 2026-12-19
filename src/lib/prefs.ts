@@ -118,12 +118,14 @@ export interface Prefs {
   proxyCustomUrl: string;
   /** Auto loudness normalization / dynamics limiter. */
   loudnessEqualizer: boolean;
-  /** 3D Spatial Audio & soundstage enhancer. */
+  /** Stereo widener with a mid/side matrix and gentle presence shaping. */
   spatialAudio: boolean;
   /** Adaptive theme accents dynamically extracted from current track artwork. */
   dynamicArtworkTheme: boolean;
   /** Last.fm scrobbler integration. */
   lastFmEnabled: boolean;
+  /** Discord Rich Presence. Turning it off closes the IPC link and keeps it off at startup. */
+  discordRpcEnabled: boolean;
   lastFmUsername: string;
   lastFmApiKey: string;
   lastFmSessionKey: string;
@@ -223,6 +225,7 @@ export function defaultPrefs(): Prefs {
     spatialAudio: false,
     dynamicArtworkTheme: true,
     lastFmEnabled: false,
+    discordRpcEnabled: true,
     lastFmUsername: '',
     lastFmApiKey: '',
     lastFmSessionKey: '',
@@ -339,6 +342,8 @@ export function loadPrefs(): Prefs {
       spatialAudio: typeof saved.spatialAudio === 'boolean' ? saved.spatialAudio : base.spatialAudio,
       dynamicArtworkTheme: typeof saved.dynamicArtworkTheme === 'boolean' ? saved.dynamicArtworkTheme : base.dynamicArtworkTheme,
       lastFmEnabled: typeof saved.lastFmEnabled === 'boolean' ? saved.lastFmEnabled : base.lastFmEnabled,
+      discordRpcEnabled:
+        typeof saved.discordRpcEnabled === 'boolean' ? saved.discordRpcEnabled : base.discordRpcEnabled,
       lastFmUsername: typeof saved.lastFmUsername === 'string' ? saved.lastFmUsername : base.lastFmUsername,
       lastFmApiKey: typeof saved.lastFmApiKey === 'string' ? saved.lastFmApiKey : base.lastFmApiKey,
       lastFmSessionKey: typeof saved.lastFmSessionKey === 'string' ? saved.lastFmSessionKey : base.lastFmSessionKey,
@@ -464,7 +469,8 @@ export function useAnimationClass(enabled: boolean): void {
 
 /**
  * Applies low-resource mode to the document.
- * Disables backdrop-filter blurs and heavy GPU shaders across all UI panels.
+ * CSS turns off blur and decorative animations; the canvas components read the
+ * same preference and stop their animation loops entirely.
  */
 export function useLowResourceClass(enabled: boolean): void {
   useEffect(() => {

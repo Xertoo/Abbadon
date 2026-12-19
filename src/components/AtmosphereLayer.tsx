@@ -15,6 +15,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Track } from '../types';
 import { useArtworkColor } from '../lib/artworkColor';
 import type { Prefs } from '../lib/prefs';
+import { useCanAnimate } from '../lib/renderActivity';
 
 type BgMode = Prefs['bgMode'];
 
@@ -180,32 +181,38 @@ export const AtmosphereLayer: React.FC<Props> = React.memo(
     const artColor = useArtworkColor(track?.artwork);
     const intensity = prefs.bgIntensity;
     const variation = prefs.bgVariation;
+    /** Focused window + hardware compositing only; otherwise the rAF loop is stopped. */
+    const canAnimate = useCanAnimate();
 
     // The theme accent lives in a CSS variable, so it has to be sampled - the
     // canvas cannot use `var()` inside a fillStyle string. Polled rather than
     // observed because themes only change from Settings.
     const [themeHue, setThemeHue] = useState<number | null>(null);
     useEffect(() => {
+      if (prefs.bgMode === 'off' || prefs.lowResourceMode) {
+        setThemeHue(null);
+        return;
+      }
       const read = () =>
         setThemeHue(
           cssHue(getComputedStyle(document.documentElement).getPropertyValue('--color-sc-orange'))
         );
       read();
-      const id = window.setInterval(read, 2000);
+      const id = window.setInterval(read, 4000);
       return () => window.clearInterval(id);
-    }, []);
+    }, [prefs.bgMode, prefs.lowResourceMode]);
 
     // The variation setting, stepped once a second so the orbs' own 1.5s
     // background transition smooths it into a slow wash instead of a jump.
     const [hueShift, setHueShift] = useState(0);
     useEffect(() => {
-      if (!(variation > 0) || !prefs.animations) return;
+      if (!(variation > 0) || !prefs.animations || prefs.lowResourceMode || !canAnimate) return;
       const id = window.setInterval(
         () => setHueShift((h) => (h + variation * 6) % 360),
         1000
       );
       return () => window.clearInterval(id);
-    }, [variation, prefs.animations]);
+    }, [variation, prefs.animations, prefs.lowResourceMode, canAnimate]);
 
     const baseHue = useMemo(() => {
       if (prefs.bgColorSource === 'neon') return 300;
@@ -247,6 +254,11 @@ export const AtmosphereLayer: React.FC<Props> = React.memo(
     /* ------------------------------ star canvas ----------------------------- */
 
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    // The loop stays mounted across focus changes so the star field is not
+    // rebuilt every time the user alt-tabs. Only its scheduling is paused.
+    const canAnimateRef = useRef(canAnimate);
+    canAnimateRef.current = canAnimate;
+    const resumeRef = useRef<(() => void) | null>(null);
     const prefsRef = useRef(prefs);
     prefsRef.current = prefs;
     const getFreqRef = useRef(getFreq);
@@ -272,6 +284,7 @@ export const AtmosphereLayer: React.FC<Props> = React.memo(
       let elapsed = 0;
       let energy = 0;
       let lastBass = 0;
+      let staticDrawn = false;
       let nextMeteor = 3 + Math.random() * 8;
       // Signature of the settings the frozen (animations off) path would
       // otherwise never notice, so a slider still repaints a still layer.
@@ -301,6 +314,9 @@ export const AtmosphereLayer: React.FC<Props> = React.memo(
           requestAnimationFrame(() => {
             resizeScheduled = false;
             resize();
+            // A paused layer still has to repaint after a resize or the
+            // canvas goes blank until the window is focused again.
+            if (!canAnimateRef.current) render(0, 0, 0);
           });
         }
       };
@@ -413,7 +429,7 @@ export const AtmosphereLayer: React.FC<Props> = React.memo(
       let isVisible = !document.hidden;
 
       const loop = (now: number) => {
-        if (!isVisible || document.hidden) {
+        if (!canAnimateRef.current || !isVisible || document.hidden) {
           raf = 0;
           return;
         }
@@ -425,14 +441,29 @@ export const AtmosphereLayer: React.FC<Props> = React.memo(
           return;
         }
 
-        // Adaptive frame rate:
-        // - Window focused & active: ~30 FPS (32ms) - looks totally smooth for cosmic stars, saves 50% GPU/CPU vs 60 FPS
-        // - Window blurred / unfocused: ~15 FPS (65ms) - saves even more when user is in other apps
-        // - Low resource mode: ~20 FPS (focused), ~10 FPS (blurred)
-        const isFocused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
-        const targetInterval = p.lowResourceMode
-          ? (isFocused ? 48 : 95)
-          : (isFocused ? 32 : 65);
+        const sig = `${p.bgMode}|${p.bgStarDensity}|${p.bgIntensity}|${p.bgVariation}|${p.bgSpeed}|${p.bgColorSource}|${p.bgShootingStars}|${p.lowResourceMode}|${hueRef.current}`;
+        const settingsMoved = sig !== lastSig;
+        if (settingsMoved) lastSig = sig;
+
+        // Low Resource Mode: no animated canvas work at all.
+        // Clear once and stop the loop to keep CPU usage near zero.
+        if (p.lowResourceMode) {
+          if (settingsMoved || !staticDrawn) {
+            resize();
+            wanted = -1;
+            stars = [];
+            meteors = [];
+            ctx.clearRect(0, 0, w, h);
+            staticDrawn = true;
+          }
+          raf = 0;
+          return;
+        }
+        staticDrawn = false;
+
+        // Full mode runs at ~30 FPS while the window is focused and composited.
+        // Blurred/occluded windows do not schedule any frames at all.
+        const targetInterval = 32;
 
         if (now - last < targetInterval) {
           raf = requestAnimationFrame(loop);
@@ -440,9 +471,6 @@ export const AtmosphereLayer: React.FC<Props> = React.memo(
         }
 
         raf = requestAnimationFrame(loop);
-        const sig = `${p.bgMode}|${p.bgStarDensity}|${p.bgIntensity}|${p.bgVariation}|${p.bgSpeed}|${p.bgColorSource}|${p.bgShootingStars}|${p.lowResourceMode}|${hueRef.current}`;
-        const settingsMoved = sig !== lastSig;
-        if (settingsMoved) lastSig = sig;
 
         const densityMult = p.lowResourceMode ? p.bgStarDensity * 0.5 : p.bgStarDensity;
         const count = Math.round(STARS_PER_MODE[p.bgMode] * densityMult);
@@ -498,34 +526,61 @@ export const AtmosphereLayer: React.FC<Props> = React.memo(
         render(elapsed, dt, energy);
       };
 
+      const resume = () => {
+        if (!raf) {
+          last = performance.now();
+          raf = requestAnimationFrame(loop);
+        }
+      };
+      resumeRef.current = resume;
+
       resize();
       window.addEventListener('resize', onWindowResize, { passive: true });
 
       const onVisibilityChange = () => {
         isVisible = !document.hidden;
-        if (isVisible && !raf) {
-          last = performance.now();
-          raf = requestAnimationFrame(loop);
-        }
+        if (canAnimateRef.current && isVisible) resume();
       };
       document.addEventListener('visibilitychange', onVisibilityChange);
 
       const unbindDesktop = window.desktop?.onVisibilityChange?.((vis) => {
         isVisible = vis && !document.hidden;
-        if (isVisible && !raf) {
-          last = performance.now();
-          raf = requestAnimationFrame(loop);
-        }
+        if (canAnimateRef.current && isVisible) resume();
       });
 
-      raf = requestAnimationFrame(loop);
+      if (canAnimateRef.current) {
+        raf = requestAnimationFrame(loop);
+      } else {
+        // Keep a still frame instead of a blank canvas when the app starts
+        // unfocused or right after a GPU fallback.
+        const p = prefsRef.current;
+        if (p.lowResourceMode || p.bgMode === 'off') {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+        } else {
+          const densityMult = p.bgStarDensity;
+          const count = Math.round(STARS_PER_MODE[p.bgMode] * densityMult);
+          if (count !== wanted) {
+            wanted = count;
+            buildStars(count);
+          }
+          resize();
+          render(0, 0, 0);
+        }
+      }
+
       return () => {
         cancelAnimationFrame(raf);
+        resumeRef.current = null;
         window.removeEventListener('resize', onWindowResize);
         document.removeEventListener('visibilitychange', onVisibilityChange);
         unbindDesktop?.();
       };
     }, []);
+
+    // Focus or GPU recovery restarts the existing loop without rebuilding it.
+    useEffect(() => {
+      if (canAnimate) resumeRef.current?.();
+    }, [canAnimate]);
 
     return (
       <div
@@ -542,7 +597,7 @@ export const AtmosphereLayer: React.FC<Props> = React.memo(
               className="absolute -top-[15%] -left-[10%] w-[75vw] h-[75vw] rounded-full pointer-events-none"
               style={{
                 background: `radial-gradient(circle, ${color1} 0%, transparent 68%)`,
-                animation: prefs.animations ? 'orb-float-1 28s ease-in-out infinite' : 'none',
+                animation: prefs.animations && canAnimate ? 'orb-float-1 28s ease-in-out infinite' : 'none',
                 willChange: 'transform',
               }}
             />
@@ -552,7 +607,7 @@ export const AtmosphereLayer: React.FC<Props> = React.memo(
               className="absolute -bottom-[20%] -right-[15%] w-[80vw] h-[80vw] rounded-full pointer-events-none"
               style={{
                 background: `radial-gradient(circle, ${color2} 0%, transparent 65%)`,
-                animation: prefs.animations ? 'orb-float-2 34s ease-in-out infinite' : 'none',
+                animation: prefs.animations && canAnimate ? 'orb-float-2 34s ease-in-out infinite' : 'none',
                 willChange: 'transform',
               }}
             />
@@ -564,7 +619,7 @@ export const AtmosphereLayer: React.FC<Props> = React.memo(
                 background: `radial-gradient(circle, ${color3} 0%, transparent 70%)`,
                 opacity: (isPlaying ? 0.35 : 0.15) * intensity,
                 animation:
-                  isPlaying && prefs.animations
+                  isPlaying && prefs.animations && canAnimate
                     ? 'orb-pulse-breathe 7s ease-in-out infinite'
                     : 'none',
                 willChange: 'transform, opacity',
@@ -584,7 +639,7 @@ export const AtmosphereLayer: React.FC<Props> = React.memo(
                 left: `${p.left}%`,
                 top: `${p.top}%`,
                 opacity: p.opacity,
-                animation: prefs.animations
+                animation: prefs.animations && canAnimate
                   ? `orb-pulse-breathe ${p.duration}s ease-in-out ${p.delay}s infinite`
                   : 'none',
               }}

@@ -31,8 +31,7 @@
     <a href="#quick-start">Quick Start</a> •
     <a href="#keyboard-shortcuts">Shortcuts</a> •
     <a href="#tech-stack">Tech Stack</a> •
-    <a href="#-support-the-project">Support</a>
-  </p>
+    <a href="#-support-the-project">Support</a>  </p>
 </div>
 
 ---
@@ -77,6 +76,20 @@ curl -fsSL https://raw.githubusercontent.com/Xertoo/Abbadon/main/scripts/install
 
 ---
 
+### 🤖 Android
+
+An Android build is available from source (Capacitor + native background audio). The React UI is reused as-is, with a foreground media session for background playback, lock-screen controls and Bluetooth/headset buttons.
+
+```bash
+npm install
+npm run android:add      # first time only
+npm run android:build:win
+```
+
+The APK lands in `android/app/build/outputs/apk/debug/app-debug.apk`. A ready-made CI workflow (`.github/workflows/android.yml`) builds it for you — see **[ANDROID.md](ANDROID.md)** for details, limitations and battery notes.
+
+---
+
 ## Overview
 
 SoundCloud's browser player is convenient, but it lives inside a browser tab: accidental tab closures, high memory overhead, zero global media keys, and no simple way to listen in sync with friends without setting up screen shares or Discord bots.
@@ -105,6 +118,11 @@ SoundCloud's browser player is convenient, but it lives inside a browser tab: ac
 
 ### 🔄 Spotify Playlist Converter
 - Import public Spotify playlists and automatically resolve track metadata to matching SoundCloud audio streams.
+
+### ▶️ YouTube Album Downloader (desktop)
+- Search YouTube for albums/playlists or paste a direct link, then download the audio straight to a local folder.
+- Uses the built-in `yt-dlp` backend (downloaded automatically on first use) — no extra setup needed.
+- Optional checkbox adds the downloaded files to a playlist after the transfer completes.
 
 ### ⌨️ Native OS Integration
 - Full support for global multimedia keyboard keys (`Play`, `Pause`, `Next`, `Previous`) that work even when Abbadon is minimized or in the background.

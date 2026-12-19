@@ -485,7 +485,9 @@ assert(autoUpdaterSrc.includes("'Error connecting to update server'"), 'autoUpda
 const mainSourceCode = fs.readFileSync(path.join(ROOT_DIR, 'electron/main.cjs'), 'utf8');
 assert(mainSourceCode.includes('app.releaseSingleInstanceLock()'), 'main.cjs explicitly releases single instance lock before update installation');
 assert(mainSourceCode.includes('tray.destroy()'), 'main.cjs destroys tray icon before update installation');
-assert(mainSourceCode.includes('rpcClient.destroy()'), 'main.cjs disconnects Discord RPC before update installation');
+// destroyRpcClient() wraps destroy() in Promise.resolve(...).catch() so a
+// failed IPC login cannot emit an unhandled rejection during an update.
+assert(mainSourceCode.includes('destroyRpcClient();'), 'main.cjs disconnects Discord RPC before update installation');
 assert(mainSourceCode.includes('cssWatcher.close()'), 'main.cjs closes CSS file watcher before update installation');
 assert(mainSourceCode.includes('if (isQuitting || isUpdating)'), 'main.cjs ignores second-instance events during quit or update installation');
 

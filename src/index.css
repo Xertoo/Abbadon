@@ -803,32 +803,163 @@
 }
 
 /* ---------------------------------------------------------------- *
- * Low Resource Mode (RAM, GPU & CPU Optimization)
+ * Low Resource Mode / Software Rendering (RAM, GPU & CPU Optimization)
+ *
+ * `software-rendering` is applied automatically when Chromium reports that it
+ * lost hardware compositing (GPU process reset / --use-gl=disabled). Without
+ * this, blurred panels are rasterised on the CPU and can pin several cores
+ * even while the window is unfocused.
  * ---------------------------------------------------------------- */
 .low-resource-mode .glass-panel,
 .low-resource-mode .glass-card,
 .low-resource-mode .glass-dock,
-.low-resource-mode [class*="backdrop-blur"] {
+.low-resource-mode [class*="backdrop-blur"],
+.software-rendering .glass-panel,
+.software-rendering .glass-card,
+.software-rendering .glass-dock,
+.software-rendering [class*="backdrop-blur"] {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
 
-.low-resource-mode .glass-panel {
+.low-resource-mode .glass-panel,
+.software-rendering .glass-panel {
   background: var(--sc-panel) !important;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4) !important;
 }
 
-.low-resource-mode .glass-dock {
+.low-resource-mode .glass-dock,
+.software-rendering .glass-dock {
   background: var(--sc-panel) !important;
   box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.4) !important;
 }
 
-.low-resource-mode .glass-card {
+.low-resource-mode .glass-card,
+.software-rendering .glass-card {
   background: rgba(255, 255, 255, 0.05) !important;
   box-shadow: none !important;
 }
 
 .low-resource-mode .audio-bloom-glow,
-.low-resource-mode .audio-bloom-ring {
+.low-resource-mode .audio-bloom-ring,
+.software-rendering .audio-bloom-glow,
+.software-rendering .audio-bloom-ring {
   display: none !important;
+}
+
+/* Nothing animated needs a compositor that no longer exists. */
+.low-resource-mode .animate-view,
+.low-resource-mode .animate-pulse-glow,
+.low-resource-mode .animate-indeterminate,
+.low-resource-mode [class*="orb-"],
+.low-resource-mode [class*="animate-"],
+.software-rendering .animate-view,
+.software-rendering .animate-pulse-glow,
+.software-rendering .animate-indeterminate,
+.software-rendering [class*="orb-"],
+.software-rendering [class*="animate-"] {
+  animation: none !important;
+  transition-duration: 0s !important;
+  will-change: auto !important;
+}
+
+/* Decorative shadows/filters are expensive on low-end machines. */
+.low-resource-mode .shadow-2xl,
+.low-resource-mode .shadow-xl,
+.low-resource-mode .shadow-lg {
+  box-shadow: none !important;
+}
+/* ---------------------------------------------------------------- *
+ * Android / phone shell
+ *
+ * Wide desktop chrome collapses into an off-canvas drawer below 900px.
+ * Only layout is changed here; every view keeps its desktop markup, so the
+ * same components render on both platforms.
+ * ---------------------------------------------------------------- */
+
+.mobile-only {
+  display: none;
+}
+
+.mobile-nav-backdrop {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .mobile-only {
+    display: inline-flex;
+  }
+
+  aside.sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 60;
+    width: min(84vw, 300px);
+    transform: translateX(-100%);
+    transition: transform 220ms cubic-bezier(0.22, 0.61, 0.36, 1);
+    padding-top: env(safe-area-inset-top);
+  }
+
+  aside.sidebar.mobile-open {
+    transform: translateX(0);
+  }
+
+  .mobile-nav-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+    background: rgb(0 0 0 / 0.55);
+    backdrop-filter: blur(2px);
+  }
+
+  .app-header {
+    padding-left: 0.75rem !important;
+    padding-right: 0.75rem !important;
+  }
+
+  /* The history arrows live in the drawer; on a phone the system back
+     gesture already drives the same history stack. */
+  .app-header-history > button:not(.mobile-only) {
+    display: none;
+  }
+
+  .app-header-search {
+    left: 3.25rem !important;
+    right: 6rem !important;
+    transform: none !important;
+    width: auto !important;
+    max-width: none !important;
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+  }
+}
+
+@media (min-width: 901px) {
+  .mobile-only,
+  .mobile-nav-backdrop {
+    display: none !important;
+  }
+}
+
+/* Capacitor WebView: honour notches and stop the page from rubber-banding
+   behind the system bars while a track is playing. */
+html.native-app,
+body.native-app {
+  overscroll-behavior: none;
+}
+
+.native-app .app-header {
+  height: calc(4rem + env(safe-area-inset-top));
+  padding-top: env(safe-area-inset-top);
+}
+
+.native-app .player-bar {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.native-app aside.sidebar {
+  padding-top: env(safe-area-inset-top);
 }

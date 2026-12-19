@@ -403,7 +403,7 @@ export function useListenTogether({
           });
           if (syncSessionRef.current.mode === 'co-listening' && syncSessionRef.current.partnerCode === code) {
             setSyncSession({ mode: 'idle' });
-            notify('Utracono połączenie. Zakończono wspólne słuchanie.');
+            notify('Connection lost. Listening together has ended.');
           }
         });
       } catch {
@@ -709,7 +709,7 @@ export function useListenTogether({
             req,
             ...prev.filter((r) => r.senderCode !== senderCode),
           ]);
-          notify(`🎧 ${msg.senderName} zaprasza Cię do wspólnego słuchania!`);
+          notify(`🎧 ${msg.senderName} invited you to listen together!`);
           break;
         }
 
@@ -723,7 +723,7 @@ export function useListenTogether({
             partnerAvatar: msg.senderAvatar,
             lastSyncTime: Date.now(),
           });
-          notify(`🎧 ${msg.senderName} zaakceptował zaproszenie! Rozpoczęto wspólne słuchanie.`);
+          notify(`🎧 ${msg.senderName} accepted your invitation! Listening together has started.`);
 
           // If local player already has a track playing, send it to partner so they sync with us
           if (currentTrackRef.current) {
@@ -819,7 +819,7 @@ export function useListenTogether({
             saveCollabPlaylists(next);
             return next;
           });
-          notify(`${msg.senderName} zaprosił Cię do wspólnej playlisty "${pl.title}"!`);
+          notify(`${msg.senderName} invited you to the shared playlist "${pl.title}"!`);
           break;
         }
 
@@ -850,7 +850,7 @@ export function useListenTogether({
             const next = currentList.map((p) => (p.id === target.id ? updated : p));
             setCollabPlaylists(next);
             saveCollabPlaylists(next);
-            notify(`${msg.senderName} dodał "${msg.track.title}" do playlisty "${target.title}"!`);
+            notify(`${msg.senderName} added "${msg.track.title}" to the playlist "${target.title}"!`);
 
             // Broadcast updated playlist to all collaborator connections
             target.collaborators.forEach((c) => {
@@ -1493,7 +1493,7 @@ export function useListenTogether({
         senderCode: profileRef.current.code,
         senderName: profileRef.current.name,
       });
-      notify('Odrzucono zaproszenie.');
+      notify('Invitation rejected.');
     },
     [incomingSessionRequests, sendToPeer, notify]
   );
@@ -1501,7 +1501,7 @@ export function useListenTogether({
   // Action: Cancel outgoing request
   const cancelSessionRequest = useCallback(() => {
     setPendingOutgoingRequestTo(null);
-    notify('Anulowano zaproszenie');
+    notify('Invitation cancelled.');
   }, [notify]);
 
   // Action: Broadcast seek explicitly to partner
@@ -1566,7 +1566,7 @@ export function useListenTogether({
     }
 
     setSyncSession({ mode: 'idle' });
-    notify('Zakończono wspólne słuchanie');
+    notify('Listening together ended');
   }, [sendToPeer, broadcast, notify]);
 
   // Action: Invite friend to listen together
@@ -1754,7 +1754,7 @@ export function useListenTogether({
     (title: string) => {
       const pl: SharedPlaylist = {
         id: `collab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        title: title.trim() || 'Wspólna Playlista',
+        title: title.trim() || 'Shared Playlist',
         hostCode: profile.code,
         hostName: profile.name,
         items: [],
@@ -1766,7 +1766,7 @@ export function useListenTogether({
         saveCollabPlaylists(next);
         return next;
       });
-      notify(`Utworzono wspólną playlistę: "${pl.title}"`);
+      notify(`Created shared playlist: "${pl.title}"`);
       return pl;
     },
     [profile, notify]

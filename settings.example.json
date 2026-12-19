@@ -26,6 +26,9 @@
   "_autodiscovery": "kept for compatibility; autodiscovery is now always on and only yields to Repeat or Shuffle",
   "autodiscovery": "on",
 
+  "_discordRpcEnabled": "set to false to disable Discord Rich Presence; there are no background connection checks, and reconnects happen only when you ask for them",
+  "discordRpcEnabled": true,
+
   "_proxy": "Geo-Bypass proxy to unlock region-restricted SoundCloud tracks. mode: builtin | custom. preset: auto | us | de | gb | nl.",
   "proxy": {
     "enabled": true,

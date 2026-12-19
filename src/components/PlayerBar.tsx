@@ -99,6 +99,7 @@ interface Props {
   visualizerSensitivity?: number;
   visualizerSmoothing?: number;
   visualizerBars?: number;
+  lowResourceMode?: boolean;
   renderPlaylistAction?: (track: Track, alwaysVisible?: boolean) => React.ReactNode;
   /** Appends the track to the end of the queue without interrupting playback. */
   onAddToQueue?: (track: Track) => void;
@@ -384,15 +385,15 @@ function FriendsListeningNow({
   });
 
   const formatTimeAgo = (ts?: number) => {
-    if (!ts) return 'niedawno';
+    if (!ts) return 'recently';
     const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-    if (diffSec < 60) return 'przed chwilą';
+    if (diffSec < 60) return 'just now';
     const mins = Math.floor(diffSec / 60);
-    if (mins < 60) return `${mins} min temu`;
+    if (mins < 60) return `${mins} min ago`;
     const hours = Math.floor(mins / 60);
-    if (hours < 24) return `${hours} godz. temu`;
+    if (hours < 24) return `${hours} h ago`;
     const days = Math.floor(hours / 24);
-    return `${days} dni temu`;
+    return `${days} days ago`;
   };
 
   return (
@@ -960,6 +961,7 @@ function NowPlaying({
                   getFreq={p.getFreq}
                   active={p.isPlaying}
                   color={artworkColor}
+                  lowResourceMode={p.lowResourceMode}
                   className="relative w-full transition-all duration-300"
                 >
                   <div className="relative aspect-square w-full">
@@ -1128,6 +1130,7 @@ function NowPlaying({
                 threshold={p.visualizerThreshold}
                 sensitivity={p.visualizerSensitivity}
                 smoothing={p.visualizerSmoothing}
+                lowResourceMode={p.lowResourceMode}
                 className="w-full h-24"
               />
             </div>
@@ -1592,7 +1595,7 @@ export function PlayerBar(p: Props) {
         {lyricsOpen && !fullscreen && (
           <div
             role="dialog"
-            aria-label="Tekst utworu"
+            aria-label="Lyrics"
             className="fixed bottom-24 right-4 sm:right-6 w-[390px] max-w-[calc(100vw-32px)] h-[520px] max-h-[75vh] rounded-3xl border border-white/10 bg-sc-panel/95 backdrop-blur-2xl shadow-[0_20px_60px_rgba(0,0,0,0.65)] flex flex-col overflow-hidden animate-popover z-50"
           >
             {/* Header */}
@@ -1603,7 +1606,7 @@ export function PlayerBar(p: Props) {
                 </div>
                 <div className="min-w-0">
                   <h4 className="text-[12px] font-bold text-sc-fg truncate">
-                    {p.track ? p.track.title : 'Tekst utworu'}
+                    {p.track ? p.track.title : 'Lyrics'}
                   </h4>
                   {p.track ? (
                     <button
@@ -1651,7 +1654,7 @@ export function PlayerBar(p: Props) {
                 />
               ) : (
                 <div className="h-full flex items-center justify-center text-sc-dim text-[12px]">
-                  Brak odtwarzanego utworu
+                  No track is playing
                 </div>
               )}
             </div>
@@ -1917,8 +1920,8 @@ export function PlayerBar(p: Props) {
                     ? 'text-sc-orange-soft bg-sc-orange/15 shadow-xs'
                     : 'text-sc-muted hover:text-sc-fg'
                 )}
-                title="Tekst utworu (Synced Lyrics)"
-                aria-label="Tekst utworu"
+                title="Synced Lyrics"
+                aria-label="Lyrics"
               >
                 <Mic2 className="w-[17px] h-[17px]" />
               </button>
@@ -1929,8 +1932,8 @@ export function PlayerBar(p: Props) {
               <button
                 onClick={() => p.onStartRadio?.(p.track!)}
                 className="w-8 h-8 rounded-full flex items-center justify-center text-sc-muted hover:text-cyan-400 transition-all duration-150 hover:scale-115 active:scale-90 cursor-pointer"
-                title="Radio utworu (Track Radio)"
-                aria-label="Radio utworu"
+                title="Track Radio"
+                aria-label="Track Radio"
               >
                 <Radio className="w-[17px] h-[17px]" />
               </button>

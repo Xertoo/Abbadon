@@ -17,6 +17,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
+const { Readable } = require('node:stream');
 const { pathToFileURL } = require('node:url');
 const NodeID3 = require('node-id3');
 const { proxyManager, PRESETS } = require('./proxyManager.cjs');
@@ -55,9 +56,12 @@ app.commandLine.appendSwitch('disable-breakpad');
 app.commandLine.appendSwitch('disable-component-update');
 app.commandLine.appendSwitch('disable-domain-reliability');
 app.commandLine.appendSwitch('disable-sync');
+// Keep native occlusion detection ON. Disabling it made fully covered windows
+// look visible to Chromium, so hidden renderers kept painting at full VSync and
+// invalidated every backdrop-filter tile (see issue #1).
 app.commandLine.appendSwitch(
   'disable-features',
-  'CalculateNativeWinOcclusion,InterestFeedContentSuggestions,MediaRouter'
+  'InterestFeedContentSuggestions,MediaRouter'
 );
 
 /* ------------------------------------------------------------------ *
@@ -136,6 +140,106 @@ let lastPlaybackState = {
   showDiscordButtons: true,
   volume: 1,
 };
+
+/* ------------------------------------------------------------------ *
+ * Render budget: focus / occlusion + software compositing
+ *
+ * Chromium only throttles rAF when a window is actually hidden. Our window is
+ * frameless and often left unfocused on top of other apps, so the renderer
+ * tells us when it is worth animating at all. A GPU context loss is treated the
+ * same way: with software compositing every backdrop-filter and canvas frame
+ * is painted on the CPU, which can eat four cores on a machine that just lost
+ * its GL context.
+ * ------------------------------------------------------------------ */
+
+let softwareRendering = false;
+
+/** A window only deserves animation frames when the user can actually see it. */
+function isWindowActive(target) {
+  return Boolean(
+    target &&
+      !target.isDestroyed() &&
+      target.isVisible() &&
+      !target.isMinimized() &&
+      target.isFocused()
+  );
+}
+
+function sendRenderState(target) {
+  if (!target || target.isDestroyed() || !target.webContents) return;
+  try {
+    target.webContents.send('window:render-activity', isWindowActive(target));
+    target.webContents.send('window:software-rendering-change', softwareRendering);
+  } catch {
+    /* window is tearing down */
+  }
+}
+
+function broadcastRenderActivity() {
+  BrowserWindow.getAllWindows().forEach(sendRenderState);
+}
+
+/** Reads Chromium's own GPU status rather than guessing from CLI switches. */
+function detectSoftwareRendering() {
+  if (isQuitting) return;
+  let software = false;
+  try {
+    const status = app.getGPUFeatureStatus();
+    const compositing = String(status && status.gpu_compositing ? status.gpu_compositing : '').toLowerCase();
+    software =
+      compositing.includes('disabled') ||
+      compositing.includes('software') ||
+      compositing.includes('swiftshader') ||
+      compositing.includes('unavailable') ||
+      app.commandLine.getSwitchValue('use-gl') === 'disabled';
+  } catch {
+    /* older Electron builds may not expose the status - stay optimistic */
+  }
+
+  if (software === softwareRendering) return;
+  softwareRendering = software;
+  BrowserWindow.getAllWindows().forEach((target) => {
+    if (!target || target.isDestroyed() || !target.webContents) return;
+    try {
+      target.webContents.send('window:software-rendering-change', softwareRendering);
+    } catch {}
+  });
+
+  if (softwareRendering) {
+    console.warn('[perf] software compositing detected - pausing canvas/blur animations');
+    try {
+      if (Notification.isSupported() && !isDev) {
+        new Notification({
+          title: 'Abbadon - reduced graphics mode',
+          body: 'Hardware acceleration is unavailable after a GPU reset. Heavy animations are paused; restart Abbadon to try GPU rendering again.',
+        }).show();
+      }
+    } catch {}
+  } else {
+    console.info('[perf] hardware compositing available');
+  }
+}
+
+function initPerformanceMonitoring() {
+  app.on('browser-window-focus', broadcastRenderActivity);
+  app.on('browser-window-blur', broadcastRenderActivity);
+
+  // A GPU process restart is transient: Chromium may relaunch it with hardware
+  // acceleration restored, or fall back to --use-gl=disabled forever. Sample
+  // both just after the crash and after the restart has settled.
+  app.on('child-process-gone', (_event, details) => {
+    if (!details || details.type !== 'GPU' || isQuitting) return;
+    setTimeout(() => detectSoftwareRendering(), 300);
+    setTimeout(() => detectSoftwareRendering(), 2500);
+  });
+
+  setTimeout(() => detectSoftwareRendering(), 1200);
+}
+
+ipcMain.handle('perf:status', (event) => ({
+  softwareRendering,
+  active: isWindowActive(BrowserWindow.fromWebContents(event.sender)),
+}));
 
 /**
  * Main-process request with no CORS enforcement and real cookie support.
@@ -239,7 +343,11 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: false,
       spellcheck: false,
-      backgroundThrottling: false,
+      // Throttle background renderers again: timers and rAF must slow down when
+      // the window is hidden/occluded. Audio playback is driven by the audio
+      // thread and is unaffected. Heavy canvases are additionally paused by
+      // the renderer itself (see window:render-activity).
+      backgroundThrottling: true,
       // EME/DRM (Widevine) is refused unless plugins are enabled. Spotify's Web
       // Playback SDK needs it for full-length decryption; without a CDM the
       // switch is inert and playback simply falls back to the SDK's own error.
@@ -262,17 +370,21 @@ function createWindow() {
 
   win.on('hide', () => {
     notifyVisibility(false);
+    broadcastRenderActivity();
     session.defaultSession.clearCache().catch(() => {});
   });
   win.on('show', () => {
     notifyVisibility(true);
+    broadcastRenderActivity();
   });
   win.on('minimize', () => {
     notifyVisibility(false);
+    broadcastRenderActivity();
     session.defaultSession.clearCache().catch(() => {});
   });
   win.on('restore', () => {
     notifyVisibility(true);
+    broadcastRenderActivity();
   });
 
   win.setMenu(null);
@@ -288,6 +400,7 @@ function createWindow() {
 
   win.once('ready-to-show', () => {
     win.show();
+    sendRenderState(win);
     if (isDev && process.env.OPEN_DEVTOOLS) win.webContents.openDevTools({ mode: 'detach' });
   });
 
@@ -303,6 +416,8 @@ function createWindow() {
       void shell.openExternal(url);
     }
   });
+
+  win.webContents.on('did-finish-load', () => sendRenderState(win));
 
   if (isDev && DEV_URL) {
     void win.loadURL(DEV_URL);
@@ -1497,6 +1612,223 @@ ipcMain.handle('sc:download', async (_e, payload) => {
 });
 
 /* ------------------------------------------------------------------ *
+ * YouTube album search & download (native yt-dlp backend)
+ * ------------------------------------------------------------------ */
+
+function isYouTubeUrl(raw) {
+  try {
+    const u = new URL(String(raw));
+    const h = u.hostname.toLowerCase().replace(/^www\./, '');
+    return (
+      h === 'youtube.com' ||
+      h === 'm.youtube.com' ||
+      h === 'music.youtube.com' ||
+      h === 'youtu.be' ||
+      h.endsWith('.youtube.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getReadyYtDlp() {
+  const existing = getYtDlpPath();
+  return existing ? Promise.resolve(existing) : ensureYtDlp();
+}
+
+/** Stable artwork URL for a search result (signed hq720 links expire). */
+function searchThumbnail(info, id) {
+  const raw =
+    (Array.isArray(info.thumbnails) && info.thumbnails[0] && info.thumbnails[0].url) ||
+    info.thumbnail ||
+    '';
+  const match = /i\.ytimg\.com\/vi\/([a-zA-Z0-9_-]{11})\//.exec(String(raw));
+  const videoId = match ? match[1] : /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : '';
+  if (videoId) return `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`;
+  return String(raw) || `https://i.ytimg.com/vi/${id}/mqdefault.jpg`;
+}
+
+/**
+ * Runs a single yt-dlp search and parses flat metadata into UI results.
+ * `sp=EgIQAw%3D%3D` is YouTube's "Playlist" filter — a plain `ytsearch:`
+ * query returns individual videos, which made "download album" produce one
+ * long audio file instead of one file per track.
+ */
+function runYtSearch(binPath, searchTerm, limit) {
+  const args = [
+    '--ignore-config',
+    '--no-warnings',
+    '--no-progress',
+    '--no-check-certificates',
+    '--socket-timeout', '10',
+    '--extractor-retries', '1',
+    '--dump-json',
+    '--flat-playlist',
+    '--playlist-end', String(limit),
+    searchTerm,
+  ];
+
+  return new Promise((resolve, reject) => {
+    execFile(binPath, args, { timeout: 45000, maxBuffer: 12 * 1024 * 1024 }, (err, stdout, stderr) => {
+      const results = [];
+      for (const line of String(stdout || '').split(/\r?\n/)) {
+        const t = line.trim();
+        if (!t.startsWith('{')) continue;
+        try {
+          const info = JSON.parse(t);
+          const id = info.id || '';
+          if (!id) continue;
+          const url = info.webpage_url || info.url || '';
+          // Flat search results report `_type: 'url'` even for playlists, so
+          // detect playlists by their ID / playlist URL instead.
+          const isPlaylist =
+            info._type === 'playlist' ||
+            Boolean(info.entries) ||
+            /^PL/i.test(id) ||
+            /[?&]list=/.test(String(url));
+          results.push({
+            id,
+            title: info.title || id,
+            channel: info.channel || info.uploader || info.playlist_uploader || '',
+            url: url || `https://www.youtube.com/watch?v=${id}`,
+            duration: Number(info.duration) || 0,
+            thumbnail: searchThumbnail(info, id),
+            type: isPlaylist ? 'playlist' : 'video',
+          });
+        } catch {}
+      }
+      if (!results.length && err) {
+        reject(new Error(err.message || String(stderr || 'YouTube search failed')));
+        return;
+      }
+      resolve(results.slice(0, limit));
+    });
+  });
+}
+
+/** Searches YouTube for albums/playlists, falling back to plain videos. */
+ipcMain.handle('yt:search', async (_e, payload) => {
+  const query = String(payload?.query || '').trim();
+  const limit = Math.min(Math.max(Number(payload?.limit) || 8, 1), 20);
+  if (!query) return { ok: false, error: 'Empty search query', results: [] };
+
+  const binPath = await getReadyYtDlp();
+  if (!binPath) return { ok: false, error: 'yt-dlp binary is not available', results: [] };
+
+  const isUrl = /^https?:\/\//i.test(query);
+  // Search playlists AND single videos - the user needs both. They are merged
+  // and interleaved below so albums do not push every single off the list.
+  const terms = isUrl
+    ? [query]
+    : [
+        `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=EgIQAw%3D%3D`,
+        `ytsearch${limit}:${query}`,
+      ];
+
+  const settled = await Promise.allSettled(terms.map((term) => runYtSearch(binPath, term, limit)));
+  const seen = new Set();
+  const playlists = [];
+  const videos = [];
+  for (const entry of settled) {
+    if (entry.status !== 'fulfilled') continue;
+    for (const item of entry.value) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      (item.type === 'playlist' ? playlists : videos).push(item);
+    }
+  }
+  const results = [];
+  for (let i = 0; i < Math.max(playlists.length, videos.length); i++) {
+    if (playlists[i]) results.push(playlists[i]);
+    if (videos[i]) results.push(videos[i]);
+  }
+  if (!results.length) {
+    const failed = settled.find((entry) => entry.status === 'rejected');
+    if (failed) {
+      return { ok: false, error: failed.reason?.message || 'YouTube search failed', results: [] };
+    }
+  }
+  return { ok: true, results: results.slice(0, limit) };
+});
+
+/** Downloads one or more YouTube videos/playlists as audio into a local folder. */
+ipcMain.handle('yt:download', async (_e, payload) => {
+  const single = String(payload?.url || '').trim();
+  const provided = Array.isArray(payload?.urls) ? payload.urls.filter(isYouTubeUrl) : [];
+  const targets = provided.length ? provided : isYouTubeUrl(single) ? [single] : [];
+  if (!targets.length) return { ok: false, error: 'Not a valid YouTube link' };
+
+  const binPath = await getReadyYtDlp();
+  if (!binPath) return { ok: false, error: 'yt-dlp binary is not available' };
+
+  const baseDir =
+    payload?.downloadPath && typeof payload.downloadPath === 'string' && fs.existsSync(payload.downloadPath)
+      ? payload.downloadPath
+      : getDefaultDownloadDir();
+
+  const albumName = safeFileName(payload?.album || payload?.title || 'YouTube Album', 'YouTube Album');
+  const outDir = path.join(baseDir, albumName);
+  try {
+    fs.mkdirSync(outDir, { recursive: true });
+  } catch {
+    return { ok: false, error: `Could not create folder: ${outDir}` };
+  }
+
+  if (win && !win.isDestroyed()) {
+    win.webContents.send('download:progress', { state: 'progressing', file: outDir });
+  }
+
+  const useIndex = targets.length > 1 || targets.some((u) => /[?&]list=|\/playlist/i.test(u));
+  const outTmpl = path.join(
+    outDir,
+    useIndex ? '%(playlist_index)02d - %(title)s.%(ext)s' : '%(title)s.%(ext)s'
+  );
+  const args = [
+    // A user config with `--no-playlist` must never turn an album into one file.
+    '--ignore-config',
+    '--yes-playlist',
+    '--no-warnings',
+    '--no-progress',
+    '--no-check-certificates',
+    '--socket-timeout', '20',
+    '--extractor-retries', '2',
+    '--no-overwrites',
+    '--write-info-json',
+    '-f', 'ba/b',
+    '-o', outTmpl,
+    '--print', 'after_move:filepath',
+    ...targets,
+  ];
+
+  return await new Promise((resolve) => {
+    execFile(binPath, args, { timeout: 15 * 60 * 1000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+      let files = String(stdout || '')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.startsWith(outDir) && fs.existsSync(l));
+      // `--no-overwrites` skips existing files without printing a path.
+      if (!files.length) {
+        try {
+          files = fs
+            .readdirSync(outDir)
+            .filter((f) => /\.(mp3|m4a|webm|opus|ogg|flac|wav|aac)$/i.test(f))
+            .map((f) => path.join(outDir, f));
+        } catch {}
+      }
+      if (err && !files.length) {
+        const detail = String(stderr || err.message || '').trim().split(/\r?\n/).pop() || err.message;
+        resolve({ ok: false, error: `Download failed: ${detail}` });
+        return;
+      }
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('download:progress', { state: 'completed', file: outDir });
+      }
+      resolve({ ok: true, files, dir: outDir, count: files.length });
+    });
+  });
+});
+
+/* ------------------------------------------------------------------ *
  * settings.json
  *
  * A plain file in the userData folder that seeds the UI state on launch:
@@ -1721,8 +2053,21 @@ ipcMain.handle('window:set-custom-titlebar', (_e, enabled) => {
  * ------------------------------------------------------------------ */
 
 const AUDIO_EXTS = new Set([
-  '.mp3', '.flac', '.wav', '.m4a', '.aac', '.ogg', '.oga', '.opus', '.weba', '.wma'
+  '.mp3', '.flac', '.wav', '.m4a', '.aac', '.ogg', '.oga', '.opus', '.weba', '.webm', '.wma'
 ]);
+const AUDIO_MIME = {
+  '.mp3': 'audio/mpeg',
+  '.flac': 'audio/flac',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.ogg': 'audio/ogg',
+  '.oga': 'audio/ogg',
+  '.opus': 'audio/ogg',
+  '.weba': 'audio/webm',
+  '.webm': 'audio/webm',
+  '.wma': 'audio/x-ms-wma',
+};
 const PLAYLIST_EXTS = new Set(['.m3u', '.m3u8', '.pls']);
 
 function formatDurationSec(sec) {
@@ -1731,22 +2076,141 @@ function formatDurationSec(sec) {
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
-function parseAudioFileMetadata(filePath) {
+/** yt-dlp writes `<track>.info.json` next to every downloaded audio file. */
+function readYtInfoSidecar(filePath) {
+  try {
+    const candidate = filePath.replace(/\.[^.]+$/, '') + '.info.json';
+    if (!fs.existsSync(candidate)) return null;
+    const info = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+    return info && typeof info === 'object' ? info : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Picks a small thumbnail so base64 artwork does not bloat saved preferences. */
+function pickYtThumbnail(info) {
+  const thumbs = Array.isArray(info.thumbnails) ? info.thumbnails : [];
+  let url = '';
+  for (const t of thumbs) {
+    if (t && t.url && (!t.width || t.width <= 336)) {
+      url = t.url;
+      break;
+    }
+  }
+  if (!url) url = (thumbs[0] && thumbs[0].url) || info.thumbnail || '';
+  if (typeof url !== 'string') return '';
+  // YouTube exposes a compact mqdefault.jpg variant for every video thumbnail.
+  if (/i\.ytimg\.com\/vi\/[^/]+\//i.test(url)) {
+    url = url.replace(/\/[^/?]+(\?.*)?$/, '/mqdefault.jpg');
+  }
+  return url;
+}
+
+async function artworkDataUrl(url) {
+  if (!/^https?:\/\//i.test(url || '')) return '';
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+      const res = await net.fetch(url, { signal: controller.signal });
+      if (!res.ok) return '';
+      const mime = (res.headers.get('content-type') || '').split(';')[0].trim();
+      if (!mime.startsWith('image/')) return '';
+      const bytes = Buffer.from(await res.arrayBuffer());
+      if (!bytes.length || bytes.length > 3 * 1024 * 1024) return '';
+      return `data:${mime};base64,${bytes.toString('base64')}`;
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return '';
+  }
+}
+
+function findByteSeq(buf, seq, from, to) {
+  for (let i = from; i <= to - seq.length; i++) {
+    let match = true;
+    for (let k = 0; k < seq.length; k++) {
+      if (buf[i + k] !== seq[k]) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return i;
+  }
+  return -1;
+}
+
+function readEbmlVint(buf, pos) {
+  const first = buf[pos];
+  let len = 1;
+  while (len <= 8 && !(first & (0x80 >> (len - 1)))) len++;
+  if (len > 8 || pos + len > buf.length) return null;
+  const mask = 0x80 >> (len - 1);
+  let value = first & (mask - 1);
+  for (let i = 1; i < len; i++) value = value * 256 + buf[pos + i];
+  return { len, value };
+}
+
+/** Reads Duration/TimecodeScale straight from a WebM/Opus container. */
+function readWebmDuration(filePath) {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    const size = fs.fstatSync(fd).size;
+    const buf = Buffer.alloc(Math.min(size, 1024 * 1024));
+    const read = fs.readSync(fd, buf, 0, buf.length, 0);
+    fs.closeSync(fd);
+    const b = buf.subarray(0, read);
+
+    // Metadata lives at the start of the file; searching for the EBML IDs is
+    // more reliable than walking the tree of YouTube's segmented WebM files.
+    const limit = Math.min(b.length, 256 * 1024);
+    const durAt = findByteSeq(b, [0x44, 0x89], 0, limit); // Duration
+    if (durAt < 0) return 0;
+    const durSize = readEbmlVint(b, durAt + 2);
+    if (!durSize || (durSize.value !== 4 && durSize.value !== 8)) return 0;
+    const dataAt = durAt + 2 + durSize.len;
+    if (dataAt + durSize.value > b.length) return 0;
+    const raw = durSize.value === 4 ? b.readFloatBE(dataAt) : b.readDoubleBE(dataAt);
+
+    let scale = 1000000; // 1 ms per tick (EBML default)
+    const scaleAt = findByteSeq(b, [0x2a, 0xd7, 0xb1], 0, durAt); // TimecodeScale
+    if (scaleAt >= 0) {
+      const scaleSize = readEbmlVint(b, scaleAt + 3);
+      if (scaleSize && scaleSize.value > 0 && scaleSize.value <= 8) {
+        let v = 0;
+        const p = scaleAt + 3 + scaleSize.len;
+        for (let i = p; i < p + scaleSize.value; i++) v = v * 256 + b[i];
+        if (v > 0) scale = v;
+      }
+    }
+
+    const seconds = (raw * scale) / 1e9;
+    return Number.isFinite(seconds) && seconds > 0 && seconds < 86400
+      ? Math.round(seconds)
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function parseAudioFileMetadata(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
   let title = '';
   let artist = '';
   let album = '';
   let artwork = '';
   let duration = 0;
 
+  // 1) ID3 tags in MP3 files.
   try {
     const tags = NodeID3.read(filePath);
     if (tags) {
       title = (tags.title || '').trim();
       artist = (tags.artist || '').trim();
       album = (tags.album || '').trim();
-      if (tags.length) {
-        duration = Math.round(Number(tags.length) / 1000) || 0;
-      }
+      if (tags.length) duration = Math.round(Number(tags.length) / 1000) || 0;
       if (tags.image && tags.image.imageBuffer) {
         artwork = `data:${tags.image.mime || 'image/jpeg'};base64,${tags.image.imageBuffer.toString('base64')}`;
       }
@@ -1755,15 +2219,31 @@ function parseAudioFileMetadata(filePath) {
     console.warn('[parseAudioFileMetadata] ID3 tag read error:', err.message);
   }
 
+  // 2) yt-dlp sidecar next to audio downloaded from YouTube.
+  const yt = readYtInfoSidecar(filePath);
+  if (yt) {
+    title = String(yt.track || yt.title || '').trim() || title;
+    artist =
+      String(yt.artist || yt.uploader || yt.channel || (Array.isArray(yt.creators) && yt.creators[0]) || '').trim() ||
+      artist;
+    album = String(yt.album || yt.playlist_title || '').trim() || album;
+    duration = Math.round(Number(yt.duration) || 0) || duration;
+    artwork = (await artworkDataUrl(pickYtThumbnail(yt))) || artwork;
+  }
+
+  // 3) WebM/Opus has no ID3 tags - read the duration from the container.
+  if (!duration && (ext === '.webm' || ext === '.weba')) {
+    duration = readWebmDuration(filePath);
+  }
+
   if (!title || !artist) {
-    const base = path.basename(filePath, path.extname(filePath));
+    // Strip the "01 - " prefix added by yt-dlp for numbered playlists.
+    const base = path
+      .basename(filePath, path.extname(filePath))
+      .replace(/^\s*\d{1,3}\s*[-._)]\s*/, '');
     const parts = base.split(/\s*[-–—]\s*/);
-    if (!artist) {
-      artist = parts.length > 1 ? parts[0].trim() : 'Local Artist';
-    }
-    if (!title) {
-      title = parts.length > 1 ? parts.slice(1).join(' - ').trim() : base.trim();
-    }
+    if (!artist) artist = parts.length > 1 ? parts[0].trim() : 'Local Artist';
+    if (!title) title = parts.length > 1 ? parts.slice(1).join(' - ').trim() : base.trim();
   }
 
   const hash = crypto.createHash('md5').update(filePath).digest('hex').slice(0, 12);
@@ -1916,7 +2396,7 @@ async function parseMediaPaths(filePaths) {
           source: 'local',
         });
       } else if (AUDIO_EXTS.has(ext)) {
-        const meta = parseAudioFileMetadata(fp);
+        const meta = await parseAudioFileMetadata(fp);
         songs.push(meta);
       }
     } catch (err) {
@@ -1935,11 +2415,11 @@ ipcMain.handle('media:pick-files', async () => {
     filters: [
       {
         name: 'All Supported Media',
-        extensions: ['mp3', 'flac', 'wav', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'weba', 'm3u', 'm3u8', 'pls'],
+        extensions: ['mp3', 'flac', 'wav', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'weba', 'webm', 'wma', 'm3u', 'm3u8', 'pls'],
       },
       {
         name: 'Audio Files (*.mp3, *.flac, *.wav, etc.)',
-        extensions: ['mp3', 'flac', 'wav', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'weba'],
+        extensions: ['mp3', 'flac', 'wav', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'weba', 'webm', 'wma'],
       },
       {
         name: 'Playlist Files (*.m3u, *.m3u8, *.pls)',
@@ -2276,40 +2756,105 @@ ipcMain.handle('sc:resolve-official-stream', async (_e, params) => {
  * ------------------------------------------------------------------ */
 
 const DEFAULT_DISCORD_CLIENT_ID = '1556387651999899668';
-let rpcReconnectTimer = null;
+/** Set while we tear a client down deliberately, so its 'close' is not a failure. */
+let rpcClosing = false;
+// Discord is never retried in the background; every reconnect is user-initiated.
+let rpcStatus = 'disconnected'; // 'disabled' | 'disconnected' | 'connecting' | 'connected'
+
+function setRpcStatus(next) {
+  rpcStatus = next;
+  if (win && !win.isDestroyed() && win.webContents) {
+    try { win.webContents.send('discord:rpc-status', { status: rpcStatus }); } catch {}
+  }
+}
+
+function readSettingsFile() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'settings.json'), 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+function writeSettingsFile(data) {
+  const file = path.join(app.getPath('userData'), 'settings.json');
+  fs.writeFileSync(file, JSON.stringify(data, null, 2), 'utf8');
+}
 
 function getDiscordClientId() {
-  const file = path.join(app.getPath('userData'), 'settings.json');
-  try {
-    const raw = require('node:fs').readFileSync(file, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (
-      parsed.discordClientId &&
-      typeof parsed.discordClientId === 'string' &&
-      parsed.discordClientId.trim() &&
-      parsed.discordClientId.trim() !== '1177081335727267940'
-    ) {
-      return parsed.discordClientId.trim();
-    }
-  } catch {}
+  const parsed = readSettingsFile();
+  if (
+    parsed.discordClientId &&
+    typeof parsed.discordClientId === 'string' &&
+    parsed.discordClientId.trim() &&
+    parsed.discordClientId.trim() !== '1177081335727267940'
+  ) {
+    return parsed.discordClientId.trim();
+  }
   return DEFAULT_DISCORD_CLIENT_ID;
 }
 
+/** Discord Rich Presence is opt-out; the settings toggle persists here. */
+function isDiscordRpcEnabled() {
+  const parsed = readSettingsFile();
+  return typeof parsed.discordRpcEnabled === 'boolean' ? parsed.discordRpcEnabled : true;
+}
+
+/**
+ * `discord-rpc`'s destroy() returns a Promise and rejects when login() never
+ * opened a socket (`Cannot read properties of null (reading 'write')`). A sync
+ * try/catch does not catch that - it became ~600 unhandled rejections an hour
+ * when Discord was not running (issue #2). Always settle it explicitly.
+ */
+function destroyRpcClient() {
+  if (!rpcClient) return;
+  const client = rpcClient;
+  rpcClient = null;
+  rpcConnected = false;
+  rpcClosing = true;
+  try {
+    client.removeAllListeners();
+    if (client.transport && typeof client.transport.removeAllListeners === 'function') {
+      client.transport.removeAllListeners();
+    }
+  } catch {}
+  try {
+    Promise.resolve(client.destroy())
+      .catch(() => {})
+      .finally(() => {
+        rpcClosing = false;
+      });
+  } catch {
+    rpcClosing = false;
+  }
+}
+
 function connectDiscordRPC() {
-  if (rpcConnected) return;
+  if (isQuitting) return;
+  if (!isDiscordRpcEnabled()) {
+    setRpcStatus('disabled');
+    return;
+  }
+  if (rpcConnected) {
+    setRpcStatus('connected');
+    return;
+  }
+  if (rpcClient) destroyRpcClient();
+  rpcClosing = false;
+  setRpcStatus('connecting');
+
   try {
     const DiscordRPC = require('discord-rpc');
-    if (rpcClient) {
-      try { rpcClient.destroy(); } catch {}
-    }
-    rpcClient = new DiscordRPC.Client({ transport: 'ipc' });
+    const client = new DiscordRPC.Client({ transport: 'ipc' });
+    rpcClient = client;
 
-    rpcClient.on('ready', () => {
+    client.on('ready', () => {
       rpcConnected = true;
       try {
-        rpcClient.subscribe('ACTIVITY_JOIN').catch(() => {});
-        rpcClient.subscribe('ACTIVITY_JOIN_REQUEST').catch(() => {});
+        client.subscribe('ACTIVITY_JOIN').catch(() => {});
+        client.subscribe('ACTIVITY_JOIN_REQUEST').catch(() => {});
       } catch {}
+      setRpcStatus('connected');
 
       if (lastPlaybackState.track || lastPlaybackState.friendCode) {
         updateDiscordRPC(
@@ -2324,7 +2869,7 @@ function connectDiscordRPC() {
       }
     });
 
-    rpcClient.on('ACTIVITY_JOIN', (data) => {
+    client.on('ACTIVITY_JOIN', (data) => {
       const secret = data && data.secret ? String(data.secret) : '';
       const code = secret.replace(/^join_/, '').trim();
       if (code && win && !win.isDestroyed()) {
@@ -2335,43 +2880,76 @@ function connectDiscordRPC() {
       }
     });
 
-    rpcClient.on('ACTIVITY_JOIN_REQUEST', (user) => {
-      if (lastPlaybackState.shareDiscordFriendCode && rpcClient) {
+    client.on('ACTIVITY_JOIN_REQUEST', (user) => {
+      if (lastPlaybackState.shareDiscordFriendCode && rpcClient === client) {
         try {
-          rpcClient.sendJoinInvite(user).catch(() => {});
+          client.sendJoinInvite(user).catch(() => {});
         } catch {}
       }
     });
 
-    rpcClient.transport.on('close', () => {
+    // No background reconnect loop. If Discord closes or was never running,
+    // we stay disconnected until the user explicitly reconnects.
+    client.transport.on('close', () => {
+      if (rpcClosing || rpcClient !== client) return;
       rpcConnected = false;
-      scheduleRpcReconnect();
+      setRpcStatus('disconnected');
     });
 
-    const activeClientId = getDiscordClientId();
-    rpcClient.login({ clientId: activeClientId }).catch(() => {
+    client.login({ clientId: getDiscordClientId() }).catch(() => {
+      if (rpcClosing || rpcClient !== client) return;
       rpcConnected = false;
-      scheduleRpcReconnect();
+      destroyRpcClient();
+      setRpcStatus('disconnected');
     });
   } catch {
     rpcConnected = false;
-    scheduleRpcReconnect();
+    destroyRpcClient();
+    setRpcStatus('disconnected');
   }
 }
 
-function scheduleRpcReconnect() {
-  if (rpcReconnectTimer) return;
-  rpcReconnectTimer = setTimeout(() => {
-    rpcReconnectTimer = null;
-    if (!rpcConnected) {
-      connectDiscordRPC();
-    }
-  }, 6000);
-}
-
 function initDiscordRPC() {
+  if (!isDiscordRpcEnabled()) {
+    destroyRpcClient();
+    setRpcStatus('disabled');
+    return;
+  }
   connectDiscordRPC();
 }
+
+ipcMain.handle('sc:set-discord-rpc-enabled', (_event, enabled) => {
+  try {
+    const data = readSettingsFile();
+    data.discordRpcEnabled = Boolean(enabled);
+    writeSettingsFile(data);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'cannot save settings' };
+  }
+  destroyRpcClient();
+  if (enabled && !isQuitting) {
+    connectDiscordRPC();
+  } else {
+    setRpcStatus('disabled');
+  }
+  return { ok: true, enabled: Boolean(enabled), status: rpcStatus };
+});
+
+ipcMain.handle('sc:get-discord-rpc-status', () => ({
+  enabled: isDiscordRpcEnabled(),
+  status: rpcStatus,
+  connected: rpcConnected,
+}));
+
+ipcMain.handle('sc:reconnect-discord-rpc', () => {
+  if (!isDiscordRpcEnabled()) {
+    setRpcStatus('disabled');
+    return { ok: false, enabled: false, status: rpcStatus };
+  }
+  destroyRpcClient();
+  connectDiscordRPC();
+  return { ok: true, enabled: true, status: rpcStatus };
+});
 
 function updateDiscordRPC(track, isPlaying, currentTime = 0, duration = 0, friendCode = null, shareDiscordFriendCode = false, showDiscordButtons = true) {
   lastPlaybackState = { track, isPlaying, currentTime, duration, friendCode, shareDiscordFriendCode, showDiscordButtons };
@@ -2420,15 +2998,15 @@ function updateDiscordRPC(track, isPlaying, currentTime = 0, duration = 0, frien
       const buttons = [];
       const permalink = track.permalinkUrl || (track.permalink ? `https://soundcloud.com/${track.permalink}` : null);
       if (permalink && typeof permalink === 'string' && permalink.startsWith('http')) {
-        buttons.push({ label: 'Otworz utwor', url: permalink.slice(0, 512) });
+        buttons.push({ label: 'Open track', url: permalink.slice(0, 512) });
       } else {
         buttons.push({ label: 'Abbadon Player', url: 'https://github.com/Xertoo/abbadon' });
       }
 
       if (friendCode && shareDiscordFriendCode) {
-        buttons.push({ label: 'Dolacz do sesji', url: 'https://github.com/Xertoo/abbadon' });
+        buttons.push({ label: 'Join the session', url: 'https://github.com/Xertoo/abbadon' });
       } else {
-        buttons.push({ label: 'Pobierz Abbadon', url: 'https://github.com/Xertoo/abbadon' });
+        buttons.push({ label: 'Download Abbadon', url: 'https://github.com/Xertoo/abbadon' });
       }
       rawActivity.buttons = buttons;
     }
@@ -2455,11 +3033,8 @@ ipcMain.handle('sc:set-discord-client-id', (_e, newId) => {
     } catch {}
     data.discordClientId = (newId || '').trim();
     require('node:fs').writeFileSync(file, JSON.stringify(data, null, 2), 'utf8');
-    if (rpcClient) {
-      try { rpcClient.destroy(); } catch {}
-    }
-    rpcConnected = false;
-    connectDiscordRPC();
+    destroyRpcClient();
+    if (isDiscordRpcEnabled()) connectDiscordRPC();
     return { ok: true, clientId: data.discordClientId };
   } catch (err) {
     return { ok: false, error: err.message };
@@ -2496,6 +3071,7 @@ function createTrayWindow() {
   trayWin.setMenu(null);
   killMenu(trayWin);
 
+  trayWin.webContents.on('did-finish-load', () => sendRenderState(trayWin));
   const url = isDev && DEV_URL ? `${DEV_URL}?mode=tray` : `file://${path.join(__dirname, '..', 'dist', 'index.html')}?mode=tray`;
   trayWin.loadURL(url);
 
@@ -2571,6 +3147,7 @@ function toggleTrayWindow() {
   }
   trayWin.show();
   trayWin.focus();
+  broadcastRenderActivity();
   trayWin.webContents.send('sc:sync-tray-player', lastPlaybackState);
   trayWin.webContents.send('sc:sync-mini-pinned', isMiniPinned);
 }
@@ -2879,15 +3456,66 @@ app.whenReady().then(async () => {
   // quit() above is asynchronous; bail out before creating a second window.
   if (!gotLock) return;
 
-  // Handle local audio file streaming with full byte range & seeking support
-  protocol.handle('local-audio', (request) => {
+  initPerformanceMonitoring();
+
+  // Local audio streaming with real HTTP byte ranges - without 206 responses
+  // Chromium cannot seek inside a track, even though its duration is known.
+  protocol.handle('local-audio', async (request) => {
     try {
       let filePath = request.url.replace(/^local-audio:\/\/(?:file\/)?/, '');
       filePath = decodeURIComponent(filePath);
       if (process.platform === 'win32' && /^\/[a-zA-Z]:/.test(filePath)) {
         filePath = filePath.slice(1);
       }
-      return net.fetch(pathToFileURL(filePath).toString());
+      if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+        return new Response('File not found', { status: 404 });
+      }
+
+      const size = fs.statSync(filePath).size;
+      const contentType = AUDIO_MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
+      const range = request.headers.get('range');
+
+      if (range) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+        if (match) {
+          let start;
+          let end;
+          if (match[1]) {
+            start = parseInt(match[1], 10);
+            end = match[2] ? parseInt(match[2], 10) : size - 1;
+          } else {
+            // `bytes=-500` means the last 500 bytes.
+            start = Math.max(0, size - parseInt(match[2] || '0', 10));
+            end = size - 1;
+          }
+          if (!Number.isFinite(start) || !Number.isFinite(end) || start >= size || end < start) {
+            return new Response(null, {
+              status: 416,
+              headers: { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes */${size}` },
+            });
+          }
+          end = Math.min(end, size - 1);
+          const length = end - start + 1;
+          // Stream the range instead of buffering the whole file in the main
+          // process - a big local track used to look like infinite buffering.
+          const body = Readable.toWeb(fs.createReadStream(filePath, { start, end }));
+          return new Response(body, {
+            status: 206,
+            headers: {
+              'Accept-Ranges': 'bytes',
+              'Content-Range': `bytes ${start}-${end}/${size}`,
+              'Content-Length': String(length),
+              'Content-Type': contentType,
+            },
+          });
+        }
+      }
+
+      const full = await net.fetch(pathToFileURL(filePath).toString());
+      const headers = new Headers(full.headers);
+      headers.set('Accept-Ranges', 'bytes');
+      headers.set('Content-Type', contentType);
+      return new Response(full.body, { status: full.status, headers });
     } catch (err) {
       console.error('[local-audio] protocol error:', err);
       return new Response('File not found', { status: 404 });
@@ -2988,12 +3616,7 @@ app.whenReady().then(async () => {
     }
 
     // 4. Destroy Discord RPC client socket
-    if (rpcClient) {
-      try {
-        rpcClient.destroy();
-        rpcClient = null;
-      } catch {}
-    }
+    destroyRpcClient();
 
     // 5. Close custom CSS file watcher
     if (cssWatcher) {
@@ -3032,6 +3655,7 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  destroyRpcClient();
 });
 
 app.on('window-all-closed', () => {

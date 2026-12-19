@@ -118,6 +118,15 @@ contextBridge.exposeInMainWorld('desktop', {
 
   /** Sets custom Discord Application Client ID */
   setDiscordClientId: (clientId) => ipcRenderer.invoke('sc:set-discord-client-id', clientId),
+  /** Enables/disables Discord Rich Presence without reconnect spam when off. */
+  setDiscordRpcEnabled: (enabled) => ipcRenderer.invoke('sc:set-discord-rpc-enabled', enabled),
+  getDiscordRpcStatus: () => ipcRenderer.invoke('sc:get-discord-rpc-status'),
+  reconnectDiscordRpc: () => ipcRenderer.invoke('sc:reconnect-discord-rpc'),
+  onDiscordRpcStatus: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('discord:rpc-status', handler);
+    return () => ipcRenderer.removeListener('discord:rpc-status', handler);
+  },
 
   /** Proxy Server & Regional Geo-Bypass */
   getProxyConfig: () => ipcRenderer.invoke('sc:get-proxy-config'),
@@ -128,6 +137,10 @@ contextBridge.exposeInMainWorld('desktop', {
 
   /** Resolve official full stream via native yt-dlp backend */
   resolveOfficialStream: (params) => ipcRenderer.invoke('sc:resolve-official-stream', params),
+
+  /** YouTube album search & download via the native yt-dlp backend */
+  youtubeSearch: (params) => ipcRenderer.invoke('yt:search', params),
+  youtubeDownload: (params) => ipcRenderer.invoke('yt:download', params),
 
   /** Software Auto-Updates */
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),
@@ -164,6 +177,19 @@ contextBridge.exposeInMainWorld('desktop', {
     ipcRenderer.on('window:visibility-change', handler);
     return () => ipcRenderer.removeListener('window:visibility-change', handler);
   },
+  /** Main tells us when the window is focused/visible enough to animate. */
+  onRenderActivityChange: (cb) => {
+    const handler = (_e, active) => cb(active);
+    ipcRenderer.on('window:render-activity', handler);
+    return () => ipcRenderer.removeListener('window:render-activity', handler);
+  },
+  /** True when Chromium is compositing on the CPU (for example, after a GPU reset). */
+  onSoftwareRenderingChange: (cb) => {
+    const handler = (_e, software) => cb(software);
+    ipcRenderer.on('window:software-rendering-change', handler);
+    return () => ipcRenderer.removeListener('window:software-rendering-change', handler);
+  },
+  getPerformanceStatus: () => ipcRenderer.invoke('perf:status'),
   setCustomTitleBar: (enabled) => ipcRenderer.invoke('window:set-custom-titlebar', enabled),
 
   /** Local & Server Media Import */

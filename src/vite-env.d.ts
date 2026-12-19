@@ -108,6 +108,10 @@ interface DesktopBridge {
   onVolumeCommand?: (cb: (vol: number) => void) => () => void;
   onDiscordJoinFriend?: (cb: (code: string) => void) => () => void;
   setDiscordClientId?: (clientId: string) => Promise<{ ok: boolean; clientId?: string; error?: string }>;
+  setDiscordRpcEnabled?: (enabled: boolean) => Promise<{ ok: boolean; enabled?: boolean; status?: string; error?: string }>;
+  getDiscordRpcStatus?: () => Promise<{ enabled: boolean; status: 'disabled' | 'disconnected' | 'connecting' | 'connected'; connected: boolean }>;
+  reconnectDiscordRpc?: () => Promise<{ ok: boolean; enabled: boolean; status: string }>;
+  onDiscordRpcStatus?: (cb: (payload: { status: 'disabled' | 'disconnected' | 'connecting' | 'connected' }) => void) => () => void;
   /** Proxy Server & Regional Geo-Bypass */
   getProxyConfig?: () => Promise<DesktopProxyState>;
   setProxyConfig?: (config: Partial<ProxyConfig>) => Promise<{ ok: boolean; proxyRules?: string; status?: string; error?: string }>;
@@ -119,6 +123,25 @@ interface DesktopBridge {
     url?: string;
     duration?: number;
     title?: string;
+    error?: string;
+  }>;
+  /** Search YouTube for albums / playlists / videos via the native yt-dlp backend. */
+  youtubeSearch?: (params: { query: string; limit?: number }) => Promise<{
+    ok: boolean;
+    results: YouTubeSearchResult[];
+    error?: string;
+  }>;
+  /** Download YouTube audio into a local folder via the native yt-dlp backend. */
+  youtubeDownload?: (params: {
+    url?: string;
+    urls?: string[];
+    downloadPath?: string;
+    album?: string;
+  }) => Promise<{
+    ok: boolean;
+    files?: string[];
+    dir?: string;
+    count?: number;
     error?: string;
   }>;
   /** Software Auto-Updates */
@@ -136,6 +159,11 @@ interface DesktopBridge {
   isWindowMaximized?: () => Promise<boolean>;
   onMaximizedChange?: (cb: (isMax: boolean) => void) => () => void;
   onVisibilityChange?: (cb: (visible: boolean) => void) => () => void;
+  /** Focus/occlusion state derived by the main process (also covers the tray window). */
+  onRenderActivityChange?: (cb: (active: boolean) => void) => () => void;
+  /** True when Chromium is compositing on the CPU (for example, after a GPU reset). */
+  onSoftwareRenderingChange?: (cb: (software: boolean) => void) => () => void;
+  getPerformanceStatus?: () => Promise<{ softwareRendering: boolean; active?: boolean }>;
   setCustomTitleBar?: (enabled: boolean) => Promise<{ ok: boolean }>;
   /** Local & Server Media Import */
   pickMediaFiles?: () => Promise<{ ok: boolean; canceled?: boolean; items: { songs: any[]; playlists: any[] } }>;
@@ -243,10 +271,22 @@ interface DesktopSettings {
   theme?: unknown;
   customTitleBar?: unknown;
   titleBarButtons?: unknown;
+  /** Discord Rich Presence opt-out, also read directly by the main process at startup. */
+  discordRpcEnabled?: unknown;
 }
 
 declare global {
   interface Window {
     desktop?: DesktopBridge;
+  }
+
+  interface YouTubeSearchResult {
+    id: string;
+    title: string;
+    channel: string;
+    url: string;
+    duration: number;
+    thumbnail: string;
+    type: 'video' | 'playlist';
   }
 }

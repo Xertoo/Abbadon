@@ -83,6 +83,7 @@ import {
 } from './Visualizer';
 import { EQ_BAND_COUNTS, EQ_RANGE, bandsFor, type BandCount } from '../hooks/useAudioEngine';
 import { themeFromAccent, themeSwatch, type ThemeDef, type ThemeMode } from '../lib/themes';
+import { isNativeApp } from '../lib/native/platform';
 import type { Prefs } from '../lib/prefs';
 
 /* -------------------------------------------------------------------------- */
@@ -2478,6 +2479,99 @@ function GlobalShortcutsPanel({
   );
 }
 
+function DiscordPresencePanel({
+  enabled,
+  onEnabledChange,
+}: {
+  enabled: boolean;
+  onEnabledChange: (v: boolean) => void;
+}) {
+  type RpcStatus = 'disabled' | 'disconnected' | 'connecting' | 'connected';
+  const [status, setStatus] = useState<RpcStatus>(enabled ? 'disconnected' : 'disabled');
+  const [retrying, setRetrying] = useState(false);
+
+  useEffect(() => {
+    const bridge = window.desktop;
+    if (!bridge) return;
+    let cancelled = false;
+    void bridge.getDiscordRpcStatus?.().then((res) => {
+      if (!cancelled && res) setStatus(res.status);
+    });
+    const unbind = bridge.onDiscordRpcStatus?.((payload) => setStatus(payload.status));
+    return () => {
+      cancelled = true;
+      unbind?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!enabled) setStatus('disabled');
+  }, [enabled]);
+
+  const label =
+    status === 'connected'
+      ? 'Connected'
+      : status === 'connecting'
+        ? 'Connecting'
+        : status === 'disabled'
+          ? 'Disabled'
+          : 'Not connected';
+
+  const retry = () => {
+    setRetrying(true);
+    void window.desktop?.reconnectDiscordRpc?.().finally(() => setRetrying(false));
+  };
+
+  return (
+    <div className="space-y-3">
+      <Toggle
+        icon={Users}
+        label="Enable Discord Rich Presence"
+        hint="Broadcast the current track to Discord. If the connection drops, retry manually below."
+        checked={enabled}
+        onChange={onEnabledChange}
+      />
+      <div className="p-3.5 rounded-xl border border-sc-line bg-sc-panel-2/40 flex items-start gap-3">
+        <div className="w-8 h-8 rounded-lg bg-[#5865F2]/20 text-[#8592ff] flex items-center justify-center shrink-0 mt-0.5">
+          <Music className="w-4 h-4" />
+        </div>
+        <div className="space-y-1 flex-1">
+          <div className="text-[12.5px] font-bold text-sc-fg flex items-center gap-2">
+            Official Abbadon Discord Presence
+            <span
+              className={clsx(
+                'text-[10px] px-2 py-0.5 rounded-full font-semibold',
+                status === 'connected'
+                  ? 'bg-emerald-500/15 text-emerald-400'
+                  : status === 'connecting'
+                    ? 'bg-amber-500/15 text-amber-400'
+                    : 'bg-white/10 text-sc-dim'
+              )}
+            >
+              {label}
+            </span>
+          </div>
+          <p className="text-[11.5px] text-sc-muted leading-relaxed">
+            Shows a <strong>"Listening to Abbadon"</strong> status with artwork, title, artist and elapsed time.
+            If Discord is not running, no retries happen until you press the button below.
+          </p>
+          {enabled && status !== 'connected' && (
+            <button
+              type="button"
+              onClick={retry}
+              disabled={retrying || status === 'connecting'}
+              className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] text-sc-fg border border-sc-line rounded-lg hover:border-sc-orange/60 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={clsx('w-3.5 h-3.5', retrying && 'animate-spin')} />
+              {retrying ? 'Connecting...' : 'Try to connect now'}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function SettingsView({
   prefs,
   onPref,
@@ -2603,7 +2697,7 @@ export function SettingsView({
       <div className="pt-4">
         <SectionHeader
           title="Audio & Playback"
-          subtitle="Sound enhancement, spatial audio, silence trim, and volume controls"
+          subtitle="Sound enhancement, stereo widening, silence trim, and volume controls"
           icon={<Headphones className="w-4 h-4 text-sc-orange" />}
         />
         <div className="space-y-4">
@@ -2617,8 +2711,8 @@ export function SettingsView({
             />
             <Toggle
               icon={Headphones}
-              label="3D Spatial Audio (Dolby Atmos Style)"
-              hint="Immersive stereo soundstage widening (Haas delay + presence contour) for a simulated 3D spatial field."
+              label="3D Spatial Audio (Stereo Widener)"
+              hint="Widens stereo, adds a short spatial ambience delay and gentle tone lift so the effect is clearly audible. Centered vocals stay centered."
               checked={prefs.spatialAudio}
               onChange={(v) => onPref('spatialAudio', v)}
             />
@@ -2891,8 +2985,8 @@ export function SettingsView({
             />
             <Toggle
               icon={Cpu}
-              label="Low Resource Mode (Oszczędzanie RAM / GPU / CPU)"
-              hint="Wyłącza rozmycia tła (backdrop blur) i optymalizuje efekty wizualne, redukując obciążenie karty graficznej, procesora i pamięci RAM."
+              label="Low Resource Mode (RAM / GPU / CPU saver)"
+              hint="Disables blur, decorative animations and animated canvas effects, and keeps the visualizer on a single still frame."
               checked={prefs.lowResourceMode ?? false}
               onChange={(v) => onPref('lowResourceMode', v)}
             />
@@ -3056,10 +3150,11 @@ export function SettingsView({
                         active={false}
                         bars={14}
                         mode={m.id === 'off' ? 'bars' : m.id}
-                        demo
+                        demo={visualizer === m.id}
                         threshold={prefs.visualizerThreshold}
                         sensitivity={prefs.visualizerSensitivity}
                         smoothing={prefs.visualizerSmoothing}
+                        lowResourceMode={prefs.lowResourceMode}
                         className="w-full h-full"
                       />
                     </div>
@@ -3091,6 +3186,7 @@ export function SettingsView({
                       threshold={prefs.visualizerThreshold ?? 0.05}
                       sensitivity={prefs.visualizerSensitivity ?? 1.0}
                       smoothing={prefs.visualizerSmoothing ?? 0.8}
+                      lowResourceMode={prefs.lowResourceMode}
                       className="w-full h-full"
                     />
                   </div>
@@ -3409,22 +3505,13 @@ export function SettingsView({
             icon={<Music className="w-[18px] h-[18px] text-sc-orange" />}
           >
             <div className="pt-4 space-y-3">
-              <div className="p-3.5 rounded-xl border border-sc-line bg-sc-panel-2/40 flex items-start gap-3">
-                <div className="w-8 h-8 rounded-lg bg-[#5865F2]/20 text-[#8592ff] flex items-center justify-center shrink-0 mt-0.5">
-                  <Music className="w-4 h-4" />
-                </div>
-                <div className="space-y-1">
-                  <div className="text-[12.5px] font-bold text-sc-fg flex items-center gap-2">
-                    Official Abbadon Discord Presence
-                    <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold bg-emerald-500/15 text-emerald-400">
-                      Active
-                    </span>
-                  </div>
-                  <p className="text-[11.5px] text-sc-muted leading-relaxed">
-                    The app automatically connects to local Discord on your PC and shows <strong>"Listening to Abbadon"</strong> status with high-res artwork, track title, artist, live elapsed time, and quick listen buttons for friends.
-                  </p>
-                </div>
-              </div>
+              <DiscordPresencePanel
+                enabled={prefs.discordRpcEnabled ?? true}
+                onEnabledChange={(v) => {
+                  onPref('discordRpcEnabled', v);
+                  void window.desktop?.setDiscordRpcEnabled?.(v);
+                }}
+              />
             </div>
           </Disclosure>
 
@@ -3509,14 +3596,16 @@ export function SettingsView({
             </div>
           </Disclosure>
 
-          <SoftwareUpdatesPanel />
+          {!isNativeApp() && <SoftwareUpdatesPanel />}
 
-          <DownloadsFolderPanel
-            downloadPath={prefs.downloadPath}
-            onChangePath={(path) => onPref('downloadPath', path)}
-          />
+          {!isNativeApp() && (
+            <DownloadsFolderPanel
+              downloadPath={prefs.downloadPath}
+              onChangePath={(path) => onPref('downloadPath', path)}
+            />
+          )}
 
-          <ProxyPanel prefs={prefs} onPref={onPref} />
+          {!isNativeApp() && <ProxyPanel prefs={prefs} onPref={onPref} />}
 
           <Disclosure
             title="Storage"

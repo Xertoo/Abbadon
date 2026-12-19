@@ -176,7 +176,7 @@ export function TrackRow({
             The byline always goes to creator, except when clicking on the track title above.
           */}
           <div className="flex items-center gap-2 text-[12px] text-sc-muted truncate">
-            {soundCloud && onOpenArtist ? (
+            {track.artist && onOpenArtist ? (
               <button
                 type="button"
                 onClick={(e) => {
@@ -258,8 +258,8 @@ export function TrackRow({
               e.stopPropagation();
               onStartRadio(track);
             }}
-            title="Radio utworu (Track Radio)"
-            aria-label="Radio utworu"
+            title="Track Radio"
+            aria-label="Track Radio"
             className="w-8 h-8 rounded-full flex items-center justify-center text-sc-dim opacity-0 group-hover:opacity-100 hover:text-cyan-400 hover:scale-125 active:scale-75 transition-all duration-200 cursor-pointer"
           >
             <Radio className="w-[15px] h-[15px]" />

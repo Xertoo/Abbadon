@@ -1,6 +1,8 @@
 import type { Playlist, Track } from '../types';
+import { isNativeApp } from './native/platform';
 
 const STORAGE_KEY = 'sc9000:local_library';
+const NATIVE_MEDIA_DIR = 'local-media';
 
 export interface LocalMediaState {
   playlists: Playlist[];
@@ -122,6 +124,7 @@ export function createLocalPlaylist(
 /** Fallback parser for browser File objects (drag & drop or file input) */
 export async function parseBrowserAudioFiles(files: FileList | File[]): Promise<Track[]> {
   const tracks: Track[] = [];
+  const native = isNativeApp();
 
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
@@ -136,8 +139,22 @@ export async function parseBrowserAudioFiles(files: FileList | File[]): Promise<
       title = parts.slice(1).join(' - ').trim();
     }
 
-    const streamUrl = URL.createObjectURL(file);
     const id = `local:blob:${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`;
+
+    // On Android a blob: URL dies with the page, so the file is copied into
+    // app storage and served through Capacitor's local file handler. Desktop
+    // (and the plain browser) keep the cheap object URL.
+    let streamUrl: string;
+    if (native) {
+      try {
+        streamUrl = await persistNativeAudio(file, id);
+      } catch (err) {
+        console.warn('[localMedia] could not persist file, using session URL:', err);
+        streamUrl = URL.createObjectURL(file);
+      }
+    } else {
+      streamUrl = URL.createObjectURL(file);
+    }
 
     tracks.push({
       id,
@@ -154,4 +171,63 @@ export async function parseBrowserAudioFiles(files: FileList | File[]): Promise<
   }
 
   return tracks;
+}
+
+/**
+ * Copies a picked audio file into the app's private data directory so the
+ * track keeps working after a restart. Files are streamed in chunks: a
+ * whole-file base64 string for a 100 MB FLAC would spike memory on a phone.
+ */
+async function persistNativeAudio(file: File, id: string): Promise<string> {
+  const [{ Capacitor }, { Directory, Filesystem }] = await Promise.all([
+    import('@capacitor/core'),
+    import('@capacitor/filesystem'),
+  ]);
+
+  const extMatch = /\.([a-z0-9]{1,8})$/i.exec(file.name);
+  const ext = extMatch ? `.${extMatch[1].toLowerCase()}` : '';
+  // Colons are legal on Android but not on every filesystem, so the id is
+  // reduced to characters that are safe everywhere.
+  const path = `${NATIVE_MEDIA_DIR}/${id.replace(/[^a-z0-9_-]/gi, '_')}${ext}`;
+
+  const chunkSize = 3 * 1024 * 1024;
+  let offset = 0;
+  let first = true;
+
+  while (offset < file.size) {
+    const chunk = file.slice(offset, Math.min(offset + chunkSize, file.size));
+    const data = await blobToBase64(chunk);
+    if (first) {
+      await Filesystem.writeFile({
+        path,
+        data,
+        directory: Directory.Data,
+        recursive: true,
+      });
+      first = false;
+    } else {
+      await Filesystem.appendFile({ path, data, directory: Directory.Data });
+    }
+    offset += chunkSize;
+  }
+
+  if (first) {
+    await Filesystem.writeFile({ path, data: '', directory: Directory.Data, recursive: true });
+  }
+
+  const { uri } = await Filesystem.getUri({ path, directory: Directory.Data });
+  return Capacitor.convertFileSrc(uri);
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error ?? new Error('Could not read audio file'));
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const comma = result.indexOf(',');
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.readAsDataURL(blob);
+  });
 }

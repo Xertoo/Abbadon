@@ -145,7 +145,7 @@ function MiniSlider({
       onPointerCancel={handlePointerCancel}
       onKeyDown={handleKeyDown}
     >
-      {/* Background track (Tło) - clearly visible full extent showing min to max range */}
+      {/* Background track - clearly visible full extent showing min to max range */}
       <div
         ref={trackRef}
         className="w-full h-1.5 group-hover:h-2 rounded-full bg-black/45 group-hover:bg-black/55 border border-sc-line/80 group-hover:border-sc-line ring-1 ring-black/50 shadow-[inset_0_1px_2px_rgba(0,0,0,0.5)] relative overflow-hidden transition-all duration-150"
@@ -407,19 +407,23 @@ export function TrayMiniPlayer() {
           {/* Mini Animated Spectrum Bars */}
           {prefs.miniShowVisualizer && (
             <div className="flex items-end gap-0.5 h-2.5 mt-1">
-              {[0.4, 0.8, 0.6, 1.0, 0.5, 0.9, 0.7, 0.3].map((h, i) => (
-                <div
-                  key={i}
-                  className="w-1 bg-gradient-to-t from-sc-orange to-sc-orange-soft rounded-full transition-all duration-150"
-                  style={{
-                    height: state.isPlaying ? `${Math.max(20, h * 100)}%` : '20%',
-                    opacity: state.isPlaying ? 0.95 : 0.3,
-                    animation: state.isPlaying
-                      ? `pulse 0.6s ease-in-out infinite alternate ${i * 80}ms`
-                      : 'none',
-                  }}
-                />
-              ))}
+              {[0.4, 0.8, 0.6, 1.0, 0.5, 0.9, 0.7, 0.3].map((h, i) => {
+                const animateBars = state.isPlaying && prefs.animations && !prefs.lowResourceMode;
+                return (
+                  <div
+                    key={i}
+                    className="w-1 bg-gradient-to-t from-sc-orange to-sc-orange-soft rounded-full"
+                    style={{
+                      height: state.isPlaying ? `${Math.max(20, h * 100)}%` : '20%',
+                      opacity: state.isPlaying ? 0.95 : 0.3,
+                      animation: animateBars
+                        ? `pulse 0.6s ease-in-out infinite alternate ${i * 80}ms`
+                        : 'none',
+                      transition: animateBars ? 'height 150ms ease, opacity 150ms ease' : 'none',
+                    }}
+                  />
+                );
+              })}
             </div>
           )}
         </div>

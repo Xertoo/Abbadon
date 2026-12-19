@@ -1037,7 +1037,7 @@ export function useSoundCloud(notify: (msg: string) => void): AppState {
         } else if (res.file) {
           const parts = res.file.split(/[\\/]/);
           const fileName = parts[parts.length - 1] || `${track.artist} - ${track.title}.mp3`;
-          notify(`Pobrano utwór: ${fileName}`);
+          notify(`Downloaded track: ${fileName}`);
         }
       } catch {
         notify('Could not start that download');

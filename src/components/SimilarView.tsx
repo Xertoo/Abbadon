@@ -209,7 +209,7 @@ export function SimilarView(p: Props) {
         {p.seed ? (
           <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-cyan-400 mb-1">
             <Radio className="w-4 h-4 text-cyan-400 animate-pulse" />
-            <span>Radio utworu</span>
+            <span>Track Radio</span>
           </div>
         ) : (
           <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-sc-orange mb-1">

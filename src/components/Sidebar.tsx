@@ -20,6 +20,7 @@ import {
   Coffee,
 } from 'lucide-react';
 import { Artwork } from './Artwork';
+import { YoutubeIcon } from './YoutubeIcon';
 import clsx from 'clsx';
 import type { Playlist } from '../types';
 import { move } from '../lib/playlistOrder';
@@ -55,7 +56,7 @@ interface Props {
   /** Called when user clicks the hide playlist button. */
   onHidePlaylist?: (id: string) => void;
   onDeleteLocalPlaylist?: (id: string) => void;
-  onOpenAddMedia?: (initialTab?: 'pc' | 'server' | 'spotify') => void;
+  onOpenAddMedia?: (initialTab?: 'pc' | 'server' | 'spotify' | 'youtube') => void;
   onContextMenuPlaylist?: (playlist: Playlist, x: number, y: number) => void;
   /** Opens the SoundHeardle song guesser minigame. */
   onOpenHeardle?: () => void;
@@ -65,6 +66,8 @@ interface Props {
   isSyncActive?: boolean;
   friendsDrawerOpen?: boolean;
   onToggleFriendsDrawer?: () => void;
+  /** True when the off-canvas sidebar is open on a phone-sized screen. */
+  mobileOpen?: boolean;
 }
 
 const NAV: Array<{ id: View; label: string; icon: typeof Heart }> = [
@@ -97,6 +100,7 @@ export const Sidebar = memo(function Sidebar({
   isSyncActive = false,
   friendsDrawerOpen = false,
   onToggleFriendsDrawer,
+  mobileOpen = false,
 }: Props) {
   /** Row being dragged, and the row it would land on. */
   const dragFrom = useRef<number | null>(null);
@@ -115,14 +119,29 @@ export const Sidebar = memo(function Sidebar({
     setDropIndex(null);
   };
 
+  /**
+   * The rows actually rendered. Drag indices refer to this list, so they must
+   * be translated back into ids before touching the full list - otherwise
+   * hiding a playlist would make every later row move the wrong one.
+   */
+  const visiblePlaylists = playlists.filter((p) => !hiddenPlaylistIds.includes(p.id));
+
   const commit = (from: number, to: number) => {
-    const next = move(playlists, from, to);
+    const fromId = visiblePlaylists[from]?.id;
+    const toId = visiblePlaylists[to]?.id;
+    if (!fromId || !toId || fromId === toId) return;
+    const fromFull = playlists.findIndex((p) => p.id === fromId);
+    const toFull = playlists.findIndex((p) => p.id === toId);
+    const next = move(playlists, fromFull, toFull);
     if (next === playlists) return;
     onReorder(next);
   };
 
   return (
-    <aside className="sidebar relative z-10 w-[268px] shrink-0 flex flex-col backdrop-blur-2xl bg-sc-panel/40 border-r border-white/[0.06] shadow-[inset_-1px_0_0_rgba(255,255,255,0.04)] select-none">
+    <aside className={clsx(
+      'sidebar relative z-10 w-[268px] shrink-0 flex flex-col backdrop-blur-2xl bg-sc-panel/40 border-r border-white/[0.06] shadow-[inset_-1px_0_0_rgba(255,255,255,0.04)] select-none',
+      mobileOpen && 'mobile-open'
+    )}>
       <div className="h-16 px-3.5 flex items-center justify-between gap-2 border-b border-white/[0.06] select-none">
         <div className="flex items-center gap-2.5 min-w-0">
           <img
@@ -238,6 +257,15 @@ export const Sidebar = memo(function Sidebar({
               </button>
               <button
                 type="button"
+                onClick={() => onOpenAddMedia('youtube')}
+                title="Search for and download an album from YouTube"
+                aria-label="Download from YouTube"
+                className="w-5 h-5 rounded flex items-center justify-center text-sc-dim hover:text-rose-400 hover:bg-rose-500/10 transition-all hover:scale-110 cursor-pointer"
+              >
+                <YoutubeIcon className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
                 onClick={() => onOpenAddMedia('pc')}
                 title="Add songs or playlists from PC, Server or Spotify"
                 aria-label="Add music from PC or Server"
@@ -269,14 +297,12 @@ export const Sidebar = memo(function Sidebar({
       </div>
 
       <div className="flex-1 overflow-y-auto scroll-thin px-3 pb-3 space-y-0.5">
-        {playlists.filter((p) => !hiddenPlaylistIds.includes(p.id)).length === 0 && (
+        {visiblePlaylists.length === 0 && (
           <p className="px-3 py-2 text-[12px] text-sc-dim">
             {playlists.length > 0 ? 'All playlists are hidden' : 'No playlists on your account yet'}
           </p>
         )}
-        {playlists
-          .filter((p) => !hiddenPlaylistIds.includes(p.id))
-          .map((p, i) => {
+        {visiblePlaylists.map((p, i) => {
             const isActive = p.id === activePlaylistId;
             const isDragging = dragIndex === i;
             const isDropTarget = dropIndex === i && dragIndex !== null && dragIndex !== i;
@@ -310,7 +336,7 @@ export const Sidebar = memo(function Sidebar({
                   if (e.key === 'ArrowUp' && i > 0) {
                     e.preventDefault();
                     commit(i, i - 1);
-                  } else if (e.key === 'ArrowDown' && i < playlists.length - 1) {
+                  } else if (e.key === 'ArrowDown' && i < visiblePlaylists.length - 1) {
                     e.preventDefault();
                     commit(i, i + 1);
                   }

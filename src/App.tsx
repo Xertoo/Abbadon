@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Compass, Loader2, Cloud, Users, Upload } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Compass, Loader2, Cloud, Users, Upload, Menu } from 'lucide-react';
 import clsx from 'clsx';
 import { Sidebar, type View } from './components/Sidebar';
+import { isNativeApp } from './lib/native/platform';
 import { SearchBar } from './components/SearchBar';
 import { Artwork } from './components/Artwork';
 import { PlayerBar } from './components/PlayerBar';
@@ -31,6 +32,7 @@ import { useAutoUpdater } from './hooks/useAutoUpdater';
 import { useSoundCloud } from './hooks/useSoundCloud';
 import { useSpotify } from './hooks/useSpotify';
 import { usePrefs, useAnimationClass, useLowResourceClass, loadPrefs, defaultPrefs } from './lib/prefs';
+import { useRenderActivityInit, useSoftwareRenderingClass } from './lib/renderActivity';
 import { applyOrder, orderFrom } from './lib/playlistOrder';
 import { searchAudius, trendingAudius, isSoundCloudTrack } from './lib/audius';
 import {
@@ -102,6 +104,8 @@ export default function App() {
   const { prefs, update: setPref, replace: replacePrefs } = usePrefs();
   useAnimationClass(prefs.animations);
   useLowResourceClass(prefs.lowResourceMode);
+  useRenderActivityInit();
+  useSoftwareRenderingClass();
   const autoUpdater = useAutoUpdater();
 
   const [view, setView] = useState<View>('discover');
@@ -128,6 +132,16 @@ export default function App() {
   const [histIndex, setHistIndex] = useState(0);
   const historyRef = useRef(history);
   const histIndexRef = useRef(0);
+
+  /**
+   * Bridges the drawer state into the long-lived hardware-back listener below.
+   * The listener is registered before the drawer state exists, and re-binding it
+   * on every drawer toggle would also re-bind the keyboard handlers.
+   */
+  const mobileNavRef = useRef<{ open: boolean; close: () => void }>({
+    open: false,
+    close: () => undefined,
+  });
 
   /** Records a step. Re-opening the view already on screen is not a new step. */
   const pushNav = useCallback((entry: NavEntry) => {
@@ -286,8 +300,16 @@ export default function App() {
 
     // Shell-level navigation command from Electron
     const offNav = window.desktop?.onNavCommand?.((action) => {
-      if (action === 'back') goBack();
-      else if (action === 'forward') goForward();
+      if (action === 'back') {
+        // On Android this is the hardware/gesture back button. An open drawer
+        // closes first, then the app's own history, and only then the app.
+        if (mobileNavRef.current.open) {
+          mobileNavRef.current.close();
+          return;
+        }
+        if (histIndexRef.current > 0) goBack();
+        else if (isNativeApp()) void window.desktop?.minimizeWindow?.();
+      } else if (action === 'forward') goForward();
     });
 
     return () => {
@@ -308,13 +330,16 @@ export default function App() {
   const [friendsDrawerOpen, setFriendsDrawerOpen] = useState(false);
   const [statsFriendCode, setStatsFriendCode] = useState<string | null>(null);
   const [heardleOpen, setHeardleOpen] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  mobileNavRef.current.open = mobileSidebarOpen;
+  mobileNavRef.current.close = () => setMobileSidebarOpen(false);
 
   // Local & Server Media Library state
   const [localPlaylists, setLocalPlaylists] = useState<Playlist[]>([]);
   const [localTracks, setLocalTracks] = useState<Track[]>([]);
   const [addMediaOpen, setAddMediaOpen] = useState(false);
   const [addMediaTargetPlaylistId, setAddMediaTargetPlaylistId] = useState<string | null>(null);
-  const [addMediaInitialTab, setAddMediaInitialTab] = useState<'pc' | 'server' | 'spotify'>('pc');
+  const [addMediaInitialTab, setAddMediaInitialTab] = useState<'pc' | 'server' | 'spotify' | 'youtube'>('pc');
   const [playlistContextMenu, setPlaylistContextMenu] = useState<PlaylistContextMenuState | null>(null);
   const [trackContextMenu, setTrackContextMenu] = useState<TrackContextMenuState | null>(null);
   const [artistContextMenu, setArtistContextMenu] = useState<ArtistContextMenuState | null>(null);
@@ -594,6 +619,11 @@ if (typeof d.theme === 'string') {
       }
       if (d.titleBarButtons === 'discord' || d.titleBarButtons === 'windows') {
         setPref('titleBarButtons', d.titleBarButtons);
+      }
+      // The main process uses the same file to decide whether to open a Discord
+      // IPC socket, so keep the visible toggle in sync with a shipped preset.
+      if (typeof d.discordRpcEnabled === 'boolean') {
+        setPref('discordRpcEnabled', d.discordRpcEnabled);
       }
     });
 
@@ -910,9 +940,21 @@ if (typeof d.theme === 'string') {
         });
       }
 
+      let resolveTimer: number | undefined;
       try {
+        // A resolve that never settles left the optimistic spinner on screen
+        // forever; cap it and fall through to the normal error path.
+        const resolved = await Promise.race([
+          api.resolveStreams(t),
+          new Promise<never>((_, reject) => {
+            resolveTimer = window.setTimeout(
+              () => reject(new Error('Stream lookup timed out')),
+              20000
+            );
+          }),
+        ]);
         const { candidates, policy, previewOnly, drmOnly, next, unblockedFull, actualDuration, waveformUrl } =
-          await api.resolveStreams(t);
+          resolved;
         if (token !== loadTokenRef.current) return;
 
         streamsRef.current = candidates;
@@ -985,6 +1027,7 @@ if (typeof d.theme === 'string') {
           `Could not play "${t.title}": ${err instanceof Error ? err.message : 'failed to resolve stream'}`
         );
       } finally {
+        if (resolveTimer) window.clearTimeout(resolveTimer);
         if (buffTimer) {
           window.clearTimeout(buffTimer);
           buffTimer = null;
@@ -1299,10 +1342,19 @@ if (typeof d.theme === 'string') {
     };
 
     let lastReportedTime = 0;
+    // A `timeupdate` can keep firing while a stream is stalled, so the stall
+    // timer is only cleared when the playhead actually moves forward.
+    let lastSeenTime = 0;
+    let lastProgressAt = Date.now();
+    let lastSrc = '';
     const onTime = (a: HTMLAudioElement) => () => {
       if (a !== engine.getActive()) return;
-      clearStallTimer();
       const curTime = a.currentTime;
+      if (curTime > lastSeenTime + 0.05 || curTime < lastSeenTime) {
+        lastSeenTime = curTime;
+        lastProgressAt = Date.now();
+        clearStallTimer();
+      }
       if (Math.abs(curTime - lastReportedTime) >= 0.5 || curTime < lastReportedTime) {
         lastReportedTime = curTime;
         setTime(curTime);
@@ -1323,22 +1375,40 @@ if (typeof d.theme === 'string') {
     };
     const onMeta = (a: HTMLAudioElement) => () => {
       if (a !== engine.getActive()) return;
+      lastSeenTime = a.currentTime;
+      lastProgressAt = Date.now();
       setDur(isFinite(a.duration) ? a.duration : 0);
+    };
+    const scheduleStallRetry = (a: HTMLAudioElement) => {
+      clearStallTimer();
+      stallTimer = window.setTimeout(() => {
+        if (a !== engine.getActive() || !playingRef.current) return;
+        if (a.readyState >= 3 && !a.paused && a.currentTime > lastSeenTime) return;
+        console.warn('[AudioEngine] Playback stalled for 12s, triggering format retry');
+        lastProgressAt = Date.now();
+        void onError(a)();
+      }, 12000);
     };
     const onWaiting = (a: HTMLAudioElement) => () => {
       if (a !== engine.getActive()) return;
       setBuffering(true);
+      scheduleStallRetry(a);
+    };
+    const onStalled = (a: HTMLAudioElement) => () => {
+      if (a !== engine.getActive()) return;
+      setBuffering(true);
+      scheduleStallRetry(a);
+    };
+    const onCanPlay = (a: HTMLAudioElement) => () => {
+      if (a !== engine.getActive() || a.paused) return;
       clearStallTimer();
-      stallTimer = window.setTimeout(() => {
-        if (a === engine.getActive() && playingRef.current && a.readyState < 3) {
-          console.warn('[AudioEngine] Playback stalled in waiting state for 12s, triggering format retry');
-          void onError(a)();
-        }
-      }, 12000);
+      lastProgressAt = Date.now();
+      setBuffering(false);
     };
     const onPlaying = (a: HTMLAudioElement) => () => {
       if (a !== engine.getActive()) return;
       clearStallTimer();
+      lastProgressAt = Date.now();
       setBuffering(false);
       setPlaying(true);
     };
@@ -1363,6 +1433,7 @@ if (typeof d.theme === 'string') {
      */
     const onError = (a: HTMLAudioElement) => async () => {
       clearStallTimer();
+      lastProgressAt = Date.now();
       if (a !== engine.getActive() && !engine.isMediaTarget(a)) return;
       // Changing src aborts whatever was loading, which Chromium reports as error code 1 (MEDIA_ERR_ABORTED).
       if (a.error && a.error.code === 1) return;
@@ -1412,16 +1483,45 @@ if (typeof d.theme === 'string') {
       a.addEventListener('timeupdate', onTime(a));
       a.addEventListener('loadedmetadata', onMeta(a));
       a.addEventListener('waiting', onWaiting(a));
+      a.addEventListener('stalled', onStalled(a));
+      a.addEventListener('canplay', onCanPlay(a));
       a.addEventListener('playing', onPlaying(a));
       a.addEventListener('pause', onPause(a));
       a.addEventListener('error', onError(a));
     }
+    // Catches streams that hang without ever emitting `waiting` (a play()
+    // promise that never settles, or a stalled resolve followed by no events).
+    const watchdog = window.setInterval(() => {
+      const a = engine.getActive();
+      if (!a || !playingRef.current) return;
+      if (a.src !== lastSrc) {
+        lastSrc = a.src;
+        lastSeenTime = a.currentTime;
+        lastProgressAt = Date.now();
+        return;
+      }
+      if (a.ended) return;
+      if (!a.paused && a.currentTime > lastSeenTime + 0.05) {
+        lastSeenTime = a.currentTime;
+        lastProgressAt = Date.now();
+        clearStallTimer();
+        return;
+      }
+      if (Date.now() - lastProgressAt > 15000) {
+        console.warn('[AudioEngine] No playback progress for 15s, retrying stream');
+        lastProgressAt = Date.now();
+        void onError(a);
+      }
+    }, 3000);
     return () => {
+      window.clearInterval(watchdog);
       clearStallTimer();
       for (const a of els) {
         a.removeEventListener('timeupdate', onTime(a));
         a.removeEventListener('loadedmetadata', onMeta(a));
         a.removeEventListener('waiting', onWaiting(a));
+        a.removeEventListener('stalled', onStalled(a));
+        a.removeEventListener('canplay', onCanPlay(a));
         a.removeEventListener('playing', onPlaying(a));
         a.removeEventListener('pause', onPause(a));
         a.removeEventListener('error', onError(a));
@@ -1887,15 +1987,12 @@ if (typeof d.theme === 'string') {
 
   useEffect(() => {
     setClientIdReady(true);
-    const ordered = applyOrder(prefs.playlistOrder, basePlaylists);
-    console.log('[App] re-applying order, new order:', ordered.map(p => p.id));
-    setSidebarPlaylists(ordered);
+    setSidebarPlaylists(applyOrder(prefs.playlistOrder, basePlaylists));
   }, [basePlaylists, prefs.playlistOrder]);
 
   /** Persists a drag result and shows it without a refetch. */
   const reorderPlaylists = useCallback(
     (next: Playlist[]) => {
-      console.log('[reorder] setting playlist order', next.map(p => p.id));
       setSidebarPlaylists(next);
       setPref('playlistOrder', orderFrom(next));
     },
@@ -2352,20 +2449,25 @@ if (typeof d.theme === 'string') {
     [api, handleAddPlaylist, notify]
   );
 
-  // Global drag-and-drop support for local audio files and playlists
+  // Global drag-and-drop support for local audio files and playlists.
+  //
+  // Only OS file drags belong here. Internal drags (e.g. reordering the
+  // sidebar playlists) must be left alone: forcing `dropEffect = 'copy'` on
+  // those conflicts with the `effectAllowed = 'move'` set at dragstart, which
+  // makes the browser treat every target as invalid and never fire `drop`.
   useEffect(() => {
+    const hasFiles = (e: DragEvent) => Boolean(e.dataTransfer?.types.includes('Files'));
+
     const onDragOver = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
       e.preventDefault();
       e.stopPropagation();
-      if (e.dataTransfer) {
-        e.dataTransfer.dropEffect = 'copy';
-        if (e.dataTransfer.types.includes('Files')) {
-          setIsWindowDragging(true);
-        }
-      }
+      e.dataTransfer!.dropEffect = 'copy';
+      setIsWindowDragging(true);
     };
 
     const onDragLeave = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
       e.preventDefault();
       e.stopPropagation();
       if (!e.relatedTarget || (e.relatedTarget as HTMLElement).nodeName === 'HTML') {
@@ -2374,6 +2476,7 @@ if (typeof d.theme === 'string') {
     };
 
     const onDrop = async (e: DragEvent) => {
+      if (!hasFiles(e)) return;
       e.preventDefault();
       e.stopPropagation();
       setIsWindowDragging(false);
@@ -2451,12 +2554,48 @@ if (typeof d.theme === 'string') {
           ? String(artist.id).replace(/^soundcloud:users:/, '')
           : '';
 
-      const permalink =
-        'artistUrl' in artist && artist.artistUrl
-          ? artist.artistUrl
-          : 'permalinkUrl' in artist && artist.permalinkUrl
-          ? artist.permalinkUrl
-          : `https://soundcloud.com/${encodeURIComponent(artist.username)}`;
+      const explicitUrl =
+        ('artistUrl' in artist && artist.artistUrl) ||
+        ('permalinkUrl' in artist && artist.permalinkUrl) ||
+        '';
+
+      // Local/YouTube imports have no SoundCloud user id. Building a fake
+      // soundcloud.com/<name> link made the lookup fail and cleared the view,
+      // so show an artist view assembled from the local library instead.
+      if (!numericId && artist.username.trim()) {
+        const name = artist.username.trim();
+        const key = name.toLocaleLowerCase();
+        const pool = [...localTracks, ...likedTracks, ...(api.currentPlaylist?.tracks ?? [])];
+        const matches = pool.filter((t) => t.artist?.trim().toLocaleLowerCase() === key);
+        const user: User = {
+          id: `local:${key}`,
+          username: name,
+          fullName: name,
+          avatarUrl: matches.find((t) => t.artwork)?.artwork || '',
+          permalinkUrl: '',
+          followersCount: 0,
+          trackCount: matches.length,
+          location: '',
+        };
+        const playlist: Playlist = {
+          id: `user-local:${key}`,
+          title: name,
+          description: `Tracks by ${name} in your library`,
+          artwork: user.avatarUrl,
+          trackCount: matches.length,
+          owner: user,
+          tracks: matches,
+          isLocal: true,
+          source: 'local',
+        };
+        setView('playlist');
+        pushNav({ view: 'playlist', playlist, key: `artist:local:${key}` });
+        api.setCurrentPlaylist(playlist);
+        if (!matches.length) notify(`No tracks by "${name}" found in your library`);
+        return;
+      }
+
+      const permalink = explicitUrl || `https://soundcloud.com/${encodeURIComponent(artist.username)}`;
 
       const user: User = {
         id: numericId,
@@ -2474,7 +2613,7 @@ if (typeof d.theme === 'string') {
       pushNav({ view: 'artist', user, key: `artist:${user.id || user.username}` });
       void api.loadUserTracks(user);
     },
-    [api, pushNav]
+    [api, likedTracks, localTracks, notify, pushNav]
   );
 
   const signIn = useCallback(async () => {
@@ -2632,7 +2771,7 @@ if (typeof d.theme === 'string') {
   /* ------------------------------- render ------------------------------- */
 
   const playingId = playing ? track?.id ?? null : null;
-  const isCustomTitleBar = Boolean(window.desktop && prefs.customTitleBar);
+  const isCustomTitleBar = Boolean(window.desktop && !isNativeApp() && prefs.customTitleBar);
 
   return (
     <div className="h-full flex flex-col bg-sc-bg text-sc-fg overflow-hidden">
@@ -2657,11 +2796,17 @@ if (typeof d.theme === 'string') {
 
       <Sidebar
         view={view}
-        onNavigate={navTo}
+        onNavigate={(v) => {
+          setMobileSidebarOpen(false);
+          navTo(v);
+        }}
         playlists={sidebarPlaylists}
         likedCount={api.likedIds.length}
         clientIdReady={clientIdReady}
-        onPickPlaylist={openPlaylist}
+        onPickPlaylist={(p) => {
+          setMobileSidebarOpen(false);
+          openPlaylist(p);
+        }}
         onReorder={reorderPlaylists}
         orderCustomized={orderCustomized}
         onResetOrder={resetPlaylistOrder}
@@ -2675,11 +2820,13 @@ if (typeof d.theme === 'string') {
         onDeleteLocalPlaylist={handleDeleteLocalPlaylist}
         onContextMenuPlaylist={(pl, x, y) => setPlaylistContextMenu({ playlist: pl, x, y })}
         onOpenAddMedia={(tab = 'pc') => {
+          setMobileSidebarOpen(false);
           setAddMediaTargetPlaylistId(null);
           setAddMediaInitialTab(tab);
           setAddMediaOpen(true);
         }}
         onOpenHeardle={() => {
+          setMobileSidebarOpen(false);
           if (playing) {
             engine.pause();
             setPlaying(false);
@@ -2692,7 +2839,16 @@ if (typeof d.theme === 'string') {
         isSyncActive={listenTogether.syncSession.mode !== 'idle'}
         friendsDrawerOpen={friendsDrawerOpen}
         onToggleFriendsDrawer={() => setFriendsDrawerOpen((prev) => !prev)}
+        mobileOpen={mobileSidebarOpen}
       />
+
+      {mobileSidebarOpen && (
+        <div
+          className="mobile-nav-backdrop"
+          onClick={() => setMobileSidebarOpen(false)}
+          aria-hidden="true"
+        />
+      )}
 
       <div className="relative z-10 flex-1 flex flex-col min-w-0">
         {/*
@@ -2707,14 +2863,23 @@ if (typeof d.theme === 'string') {
           after both sides have given ground equally.
         */}
         <header
-          onDoubleClick={!isCustomTitleBar && Boolean(window.desktop) ? () => void window.desktop?.toggleMaximizeWindow?.() : undefined}
+          onDoubleClick={!isCustomTitleBar && !isNativeApp() && Boolean(window.desktop) ? () => void window.desktop?.toggleMaximizeWindow?.() : undefined}
           className={clsx(
             "app-header relative z-50 h-16 shrink-0 flex items-center justify-between px-4 sm:px-6 border-b border-white/[0.06] backdrop-blur-sm bg-sc-panel/80 select-none",
-            !isCustomTitleBar && Boolean(window.desktop) && "app-drag-region"
+            !isCustomTitleBar && !isNativeApp() && Boolean(window.desktop) && "app-drag-region"
           )}
         >
           {/* Left: Navigation history */}
-          <div className="app-no-drag flex items-center gap-1 z-10 shrink-0">
+          <div className="app-header-history app-no-drag flex items-center gap-1 z-10 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileSidebarOpen(true)}
+              title="Open navigation"
+              aria-label="Open navigation"
+              className="mobile-only w-9 h-9 rounded-lg items-center justify-center text-sc-muted transition-all duration-150 hover:bg-sc-fill/6 hover:text-sc-fg active:scale-90 cursor-pointer"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
             <button
               onClick={goBack}
               disabled={histIndex === 0}
@@ -2736,7 +2901,7 @@ if (typeof d.theme === 'string') {
           </div>
 
           {/* Center: SearchBar (precisely centered in window with top-layer z-index) */}
-          <div className="absolute left-1/2 -translate-x-1/2 w-full max-w-[540px] px-4 pointer-events-none z-50">
+          <div className="app-header-search absolute left-1/2 -translate-x-1/2 w-full max-w-[540px] px-4 pointer-events-none z-50">
             <div className="app-no-drag pointer-events-auto w-full">
               <SearchBar
                 query={query}
@@ -2832,7 +2997,7 @@ if (typeof d.theme === 'string') {
             )}
 
             {/* Window controls embedded in header when custom top bar is disabled */}
-            {!isCustomTitleBar && Boolean(window.desktop) && (
+            {!isCustomTitleBar && !isNativeApp() && Boolean(window.desktop) && (
               <div className="flex items-center ml-1 border-l border-white/[0.08] pl-2 h-7">
                 <WindowControls buttonStyle={prefs.titleBarButtons} />
               </div>
@@ -3234,6 +3399,7 @@ if (typeof d.theme === 'string') {
           visualizerSensitivity={prefs.visualizerSensitivity}
           visualizerSmoothing={prefs.visualizerSmoothing}
           visualizerBars={prefs.visualizerBars}
+          lowResourceMode={prefs.lowResourceMode}
           renderPlaylistAction={playlistAction}
           onAddToQueue={addToQueue}
           onOpenSettings={(section) => navTo('settings', { section })}

@@ -3,6 +3,11 @@ import { StrictMode } from 'react';
 import './index.css';
 import App from './App';
 import { TrayMiniPlayer } from './components/TrayMiniPlayer';
+import { installNativeBridge } from './lib/native/installNativeBridge';
+
+// Must run before React reads window.desktop / preferences, so the native
+// shell looks like the desktop bridge the rest of the app already understands.
+installNativeBridge();
 
 const el = document.getElementById('root');
 if (!el) throw new Error('#root not found');

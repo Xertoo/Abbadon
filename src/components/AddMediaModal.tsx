@@ -27,8 +27,11 @@ import {
   RotateCcw,
   Music,
   Heart,
+  Download,
+  FolderOpen,
 } from 'lucide-react';
 import clsx from 'clsx';
+import { YoutubeIcon } from './YoutubeIcon';
 import type { Playlist, Track } from '../types';
 import { createServerTrack, createLocalPlaylist, parseBrowserAudioFiles } from '../lib/localMedia';
 import {
@@ -45,7 +48,7 @@ interface Props {
   onClose: () => void;
   playlists: Playlist[];
   defaultPlaylistId?: string | null;
-  initialTab?: 'pc' | 'server' | 'spotify';
+  initialTab?: 'pc' | 'server' | 'spotify' | 'youtube';
   onAddTracks: (tracks: Track[], targetPlaylistId?: string | null, newPlaylistName?: string) => Promise<void>;
   onAddPlaylist: (playlist: Playlist) => Promise<void>;
   onPlayTrack?: (track: Track, queue?: Track[]) => void;
@@ -86,7 +89,7 @@ export function AddMediaModal({
   isPlaying,
   notify,
 }: Props) {
-  const [activeTab, setActiveTab] = useState<'pc' | 'server' | 'spotify'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'pc' | 'server' | 'spotify' | 'youtube'>(initialTab);
 
   useEffect(() => {
     if (initialTab) setActiveTab(initialTab);
@@ -143,6 +146,27 @@ export function AddMediaModal({
   const [manualSearchQuery, setManualSearchQuery] = useState('');
   const [manualCandidates, setManualCandidates] = useState<Track[]>([]);
   const [manualSearching, setManualSearching] = useState(false);
+
+  // --- YouTube Importer State ---
+  const [ytQuery, setYtQuery] = useState('');
+  const [ytUrl, setYtUrl] = useState('');
+  const [ytResults, setYtResults] = useState<YouTubeSearchResult[]>([]);
+  const [ytSearching, setYtSearching] = useState(false);
+  const [ytDownloading, setYtDownloading] = useState(false);
+  const [ytError, setYtError] = useState('');
+  const [ytDownloadDir, setYtDownloadDir] = useState('');
+  const [ytAddToPlaylist, setYtAddToPlaylist] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'youtube') return;
+    let alive = true;
+    void window.desktop?.getDefaultDownloadDir?.().then((dir) => {
+      if (alive && dir) setYtDownloadDir(dir);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [isOpen, activeTab]);
 
   const abortControllerRef = useRef<AbortController | null>(null);
 
@@ -599,7 +623,86 @@ export function AddMediaModal({
     }
   };
 
-  const isWideModal = activeTab === 'spotify' && (spotifyStep === 'review' || spotifyStep === 'searching');
+  // --- YouTube Importer Handlers ---
+  const handleYoutubeSearch = async () => {
+    const q = ytQuery.trim();
+    if (!q) {
+      notify('Enter a search term to look up on YouTube');
+      return;
+    }
+    if (!window.desktop?.youtubeSearch) {
+      notify('YouTube search is only available in the desktop version');
+      return;
+    }
+    setYtError('');
+    setYtSearching(true);
+    try {
+      const res = await window.desktop.youtubeSearch({ query: q, limit: 10 });
+      if (!res.ok) {
+        setYtError(res.error || 'Could not search YouTube');
+        setYtResults([]);
+        return;
+      }
+      setYtResults(res.results || []);
+      if (!res.results?.length) setYtError('No results — try a different search term');
+    } catch (err: any) {
+      setYtError(err?.message || 'Could not search YouTube');
+    } finally {
+      setYtSearching(false);
+    }
+  };
+
+  const handleChooseYoutubeDir = async () => {
+    try {
+      const res = await window.desktop?.chooseDownloadFolder?.(ytDownloadDir);
+      if (res?.ok && res.path) setYtDownloadDir(res.path);
+    } catch {
+      /* folder picker is optional */
+    }
+  };
+
+  const handleYoutubeDownload = async (url?: string, urls?: string[], album?: string) => {
+    if (!window.desktop?.youtubeDownload) {
+      notify('YouTube downloads are only available in the desktop version');
+      return;
+    }
+    setYtError('');
+    setYtDownloading(true);
+    try {
+      const res = await window.desktop.youtubeDownload({
+        url: url ?? ytUrl.trim(),
+        urls,
+        downloadPath: ytDownloadDir || undefined,
+        album: album || ytQuery.trim() || undefined,
+      });
+      if (!res.ok) {
+        setYtError(res.error || 'Could not download the album');
+        return;
+      }
+      notify(`Downloaded ${res.count ?? res.files?.length ?? 0} tracks to: ${res.dir ?? ''}`);
+
+      if (ytAddToPlaylist && res.files?.length) {
+        try {
+          const parsed = await window.desktop?.parseMediaPaths?.(res.files);
+          if (parsed?.ok && parsed.items?.songs?.length) {
+            await onAddTracks(parsed.items.songs, targetPlaylistId || null);
+            notify(`Added ${parsed.items.songs.length} tracks to the playlist`);
+          }
+        } catch {
+          notify('Files downloaded, but they could not be added to the playlist — use the "From PC" tab');
+        }
+      }
+    } catch (err: any) {
+      setYtError(err?.message || 'Could not download the album');
+    } finally {
+      setYtDownloading(false);
+    }
+  };
+
+  const isWideModal =
+    activeTab === 'spotify'
+      ? spotifyStep === 'review' || spotifyStep === 'searching'
+      : activeTab === 'youtube' && ytResults.length > 0;
 
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-md animate-fade-in p-4">
@@ -617,23 +720,33 @@ export function AddMediaModal({
                 'w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 transition-colors',
                 activeTab === 'spotify'
                   ? 'bg-emerald-500/15 text-emerald-400'
-                  : 'bg-sc-orange/15 text-sc-orange'
+                  : activeTab === 'youtube'
+                    ? 'bg-rose-500/15 text-rose-400'
+                    : 'bg-sc-orange/15 text-sc-orange'
               )}
             >
               {activeTab === 'spotify' ? (
                 <SpotifyIcon className="w-5 h-5 text-emerald-400" />
+              ) : activeTab === 'youtube' ? (
+                <YoutubeIcon className="w-5 h-5 text-rose-400" />
               ) : (
                 <FolderPlus className="w-5 h-5" />
               )}
             </div>
             <div>
               <h2 className="text-lg font-bold text-sc-fg tracking-tight">
-                {activeTab === 'spotify' ? 'Import from Spotify' : 'Add Songs & Playlists'}
+                {activeTab === 'spotify'
+                  ? 'Import from Spotify'
+                  : activeTab === 'youtube'
+                    ? 'Download from YouTube'
+                    : 'Add Songs & Playlists'}
               </h2>
               <p className="text-[12px] text-sc-muted">
                 {activeTab === 'spotify'
                   ? 'Convert public Spotify playlists, albums & tracks into SoundCloud with instant preview & queueing'
-                  : 'Import audio from your PC or connect a server stream'}
+                  : activeTab === 'youtube'
+                    ? 'Search YouTube for albums and playlists, download audio straight to your computer'
+                    : 'Import audio from your PC or connect a server stream'}
               </p>
             </div>
           </div>
@@ -686,6 +799,19 @@ export function AddMediaModal({
           >
             <SpotifyIcon className="w-4 h-4" />
             <span>Spotify Import</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('youtube')}
+            className={clsx(
+              'flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-[13px] font-bold transition-all cursor-pointer',
+              activeTab === 'youtube'
+                ? 'bg-rose-500 text-white shadow-xs'
+                : 'bg-sc-panel-2 text-sc-muted hover:text-rose-400 hover:bg-sc-fill/10'
+            )}
+          >
+            <YoutubeIcon className="w-4 h-4" />
+            <span>YouTube</span>
           </button>
         </div>
 
@@ -862,6 +988,183 @@ export function AddMediaModal({
                 </div>
               )}
             </form>
+          ) : activeTab === 'youtube' ? (
+            /* Tab 4: YouTube album downloader */
+            <div className="space-y-4">
+              {!window.desktop?.youtubeSearch ? (
+                <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-[12.5px] leading-relaxed">
+                  YouTube downloads require the desktop version with its built-in yt-dlp engine. Run Abbadon on your computer to use this option.
+                </div>
+              ) : (
+                <>
+                  <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-start gap-3">
+                    <YoutubeIcon className="w-5 h-5 shrink-0 mt-0.5 text-rose-400" />
+                    <div className="text-[12px] leading-relaxed text-rose-200/90">
+                      <span className="font-bold text-rose-300 block mb-0.5">
+                        Find an album or playlist on YouTube
+                      </span>
+                      Enter a search term or paste a direct link. Albums are downloaded as separate audio files (one per track) into the folder you choose on your computer.
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[11.5px] font-semibold text-sc-dim block mb-1">
+                      Search YouTube
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <div className="relative flex-1">
+                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-sc-dim" />
+                        <input
+                          type="text"
+                          value={ytQuery}
+                          onChange={(e) => setYtQuery(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void handleYoutubeSearch();
+                          }}
+                          autoComplete="off"
+                          placeholder="Search term"
+                          className="w-full rounded-xl border border-sc-line bg-sc-panel-2 pl-9 pr-3 py-2.5 text-[13px] font-medium text-sc-fg placeholder-sc-dim outline-none focus:border-rose-500 focus:ring-1 focus:ring-rose-500 transition-all"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleYoutubeSearch()}
+                        disabled={ytSearching || ytDownloading || !ytQuery.trim()}
+                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-500 text-[13px] font-bold text-white hover:bg-rose-400 transition-all hover:scale-105 active:scale-95 disabled:opacity-50 cursor-pointer shrink-0"
+                      >
+                        {ytSearching ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
+                        <span>Search</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[11.5px] font-semibold text-sc-dim block mb-1">
+                      Or paste an album / playlist / track link
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="url"
+                        value={ytUrl}
+                        onChange={(e) => setYtUrl(e.target.value)}
+                        autoComplete="off"
+                        placeholder="https://www.youtube.com/playlist?list=..."
+                        className="flex-1 rounded-xl border border-sc-line bg-sc-panel-2 px-3.5 py-2.5 text-[13px] font-medium text-sc-fg placeholder-sc-dim outline-none focus:border-rose-500 transition-all"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleYoutubeDownload()}
+                        disabled={ytDownloading || !ytUrl.trim()}
+                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-500 text-[13px] font-bold text-white hover:bg-rose-400 transition-all hover:scale-105 active:scale-95 disabled:opacity-50 cursor-pointer shrink-0"
+                      >
+                        {ytDownloading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                        <span>Download</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-sc-line bg-sc-panel-2/60 p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-sc-dim">Save folder</div>
+                        <div className="text-[11.5px] text-sc-fg truncate" title={ytDownloadDir}>
+                          {ytDownloadDir || 'Default music folder'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleChooseYoutubeDir()}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-sc-line bg-sc-panel text-[11.5px] font-bold text-sc-muted hover:text-sc-fg transition-colors cursor-pointer shrink-0"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                        Change
+                      </button>
+                    </div>
+                    <label className="flex items-center gap-2 text-[12px] text-sc-muted cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={ytAddToPlaylist}
+                        onChange={(e) => setYtAddToPlaylist(e.target.checked)}
+                        className="accent-rose-500"
+                      />
+                      Also add downloaded tracks to a playlist
+                    </label>
+                    {ytAddToPlaylist && playlists.length > 0 && (
+                      <select
+                        value={targetPlaylistId}
+                        onChange={(e) => setTargetPlaylistId(e.target.value)}
+                        className="w-full rounded-xl border border-sc-line bg-sc-panel px-3 py-2 text-[12px] text-sc-fg outline-none focus:border-rose-500"
+                      >
+                        {playlists.map((pl) => (
+                          <option key={pl.id} value={pl.id}>
+                            {pl.title}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
+                  {ytResults.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11.5px] font-bold text-sc-dim uppercase tracking-wider">
+                          {ytResults.length} results found
+                        </span>
+                        <span className="text-[11px] text-sc-dim">
+                          Each album is saved as separate tracks
+                        </span>
+                      </div>
+                      <div className="space-y-1.5 max-h-64 overflow-y-auto scroll-thin pr-1">
+                        {ytResults.map((r) => (
+                          <div
+                            key={r.id}
+                            className="flex items-center gap-3 p-2 rounded-xl border border-sc-line bg-sc-panel-2/50 hover:border-rose-500/40 transition-colors"
+                          >
+                            <img
+                              src={r.thumbnail}
+                              alt=""
+                              className="w-12 h-9 rounded-lg object-cover shrink-0 bg-black/30"
+                              loading="lazy"
+                            />
+                            <div className="flex-1 min-w-0">
+                              <div className="text-[12.5px] font-semibold text-sc-fg truncate" title={r.title}>
+                                {r.title}
+                              </div>
+                              <div className="text-[11px] text-sc-dim truncate">
+                                {r.channel}
+                                {r.duration ? ` · ${formatDuration(r.duration)}` : ''}
+                                {r.type === 'playlist' ? ' · album' : ' · single'}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => void handleYoutubeDownload(r.url, undefined, r.title)}
+                              disabled={ytDownloading}
+                              title="Download audio to your computer"
+                              className="w-8 h-8 rounded-lg flex items-center justify-center text-rose-400 hover:bg-rose-500/15 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                            >
+                              <Download className="w-4 h-4" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {ytError && (
+                    <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-[12px]">
+                      {ytError}
+                    </div>
+                  )}
+                  {ytDownloading && (
+                    <div className="flex items-center gap-2 text-[12px] text-sc-muted">
+                      <Loader2 className="w-4 h-4 animate-spin text-rose-400" />
+                      Downloading audio... this may take a few minutes for a full album.
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           ) : (
             /* Tab 3: Spotify Importer */
             <div className="space-y-4">
@@ -1263,7 +1566,7 @@ export function AddMediaModal({
           )}
 
           {/* Destination Section */}
-          {(activeTab !== 'spotify' || spotifyStep === 'review') && (
+          {((activeTab !== 'spotify' && activeTab !== 'youtube') || spotifyStep === 'review') && (
             <div className="pt-2 border-t border-sc-line/60 space-y-2.5">
               <label className="text-[11.5px] font-bold text-sc-dim uppercase tracking-wider block">
                 Target Action / Destination:

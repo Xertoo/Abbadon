@@ -1,4 +1,4 @@
-﻿/** True when the UI runs inside a native Capacitor shell (not Electron/browser). */
+/** True when the UI runs inside a native Capacitor shell (not Electron/browser). */
 export function isNativeApp(): boolean {
   return false;
 }

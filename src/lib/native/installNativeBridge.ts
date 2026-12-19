@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Installs the native bridge when running inside a Capacitor shell.
  * No-op in desktop/browser builds.
  */

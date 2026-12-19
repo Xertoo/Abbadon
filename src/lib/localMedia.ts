@@ -1,4 +1,4 @@
-﻿import type { Playlist, Track } from '../types';
+import type { Playlist, Track } from '../types';
 import { isNativeApp } from './native/platform';
 
 const STORAGE_KEY = 'sc9000:local_library';
